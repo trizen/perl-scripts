@@ -641,6 +641,9 @@ A nice collection of day-to-day Perl scripts.
 * Math
     * [1 over n is finite](./Math/1_over_n_is_finite.pl)
     * [1 over n period length](./Math/1_over_n_period_length.pl)
+    * [Abundancy records of carmichael numbers](./Math/abundancy_records_of_carmichael_numbers.pl)
+    * [Abundancy records of fermat pseudoprimes](./Math/abundancy_records_of_fermat_pseudoprimes.pl)
+    * [Abundancy records of lucas-carmichael numbers](./Math/abundancy_records_of_lucas-carmichael_numbers.pl)
     * [Additive binomial](./Math/additive_binomial.pl)
     * [Additive partitions](./Math/additive_partitions.pl)
     * [Alexandrian integers](./Math/alexandrian_integers.pl)
@@ -879,6 +882,7 @@ A nice collection of day-to-day Perl scripts.
     * [Harmonic numbers from powers mpz](./Math/harmonic_numbers_from_powers_mpz.pl)
     * [Harmonic prime powers](./Math/harmonic_prime_powers.pl)
     * [Hybrid prime factorization](./Math/hybrid_prime_factorization.pl)
+    * [Imprimitive carmichael with n factors smallest](./Math/imprimitive_carmichael_with_n_factors_smallest.pl)
     * [Infinitary divisors](./Math/infinitary_divisors.pl)
     * [Inverse of bernoulli numbers](./Math/inverse_of_bernoulli_numbers.pl)
     * [Inverse of carmichael lambda](./Math/inverse_of_carmichael_lambda.pl)
