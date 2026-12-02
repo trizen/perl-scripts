@@ -642,7 +642,6 @@ A nice collection of day-to-day Perl scripts.
     * [1 over n is finite](./Math/1_over_n_is_finite.pl)
     * [1 over n period length](./Math/1_over_n_period_length.pl)
     * [Abundancy records of carmichael numbers](./Math/abundancy_records_of_carmichael_numbers.pl)
-    * [Abundancy records of carmichael numbers fast](./Math/abundancy_records_of_carmichael_numbers_fast.pl)
     * [Abundancy records of fermat pseudoprimes](./Math/abundancy_records_of_fermat_pseudoprimes.pl)
     * [Abundancy records of lucas-carmichael numbers](./Math/abundancy_records_of_lucas-carmichael_numbers.pl)
     * [Additive binomial](./Math/additive_binomial.pl)
