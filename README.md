@@ -718,6 +718,8 @@ A nice collection of day-to-day Perl scripts.
     * [Carmichael numbers random](./Math/carmichael_numbers_random.pl)
     * [Carmichael strong fermat pseudoprimes in range](./Math/carmichael_strong_fermat_pseudoprimes_in_range.pl)
     * [Carmichael strong fermat pseudoprimes in range mpz](./Math/carmichael_strong_fermat_pseudoprimes_in_range_mpz.pl)
+    * [Carmichael strong fermat pseudoprimes in range mpz fast](./Math/carmichael_strong_fermat_pseudoprimes_in_range_mpz_fast.pl)
+    * [Carmichael strong fermat psp with k factors smallest mpz](./Math/carmichael_strong_fermat_psp_with_k_factors_smallest_mpz.pl)
     * [Cartesian product iter](./Math/cartesian_product_iter.pl)
     * [Cartesian product rec](./Math/cartesian_product_rec.pl)
     * [Cauchy numbers of first type](./Math/cauchy_numbers_of_first_type.pl)
