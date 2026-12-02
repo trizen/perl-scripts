@@ -1,69 +1,43 @@
 #!/usr/bin/env perl
 
-# Daniel Suteu
-# 01 December 2026
-# https://oeis.org/A356821
+# Daniel Suteu (with assistance from Claude AI and Google Gemini)
+# 02 December 2026
 
-# Lucas-Carmichael numbers (OEIS A006972) that have an abundancy index sigma(n)/n larger
-# than the abundancy index of all smaller Lucas-Carmichael numbers.
+# Lucas-Carmichael numbers (OEIS A006972) whose abundancy index sigma(n)/n exceeds that of all
+# smaller Lucas-Carmichael numbers.
 #
 # Requires Math::GMPz, Math::Prime::Util >= 0.74 and Math::Prime::Util::GMP.
 #
-# =========================================================================================
-# ALGORITHM OVERVIEW: MATHEMATICS AND OPTIMIZATIONS
-# =========================================================================================
-#
-# 1. Mathematical Definition & Properties
-#    A Lucas-Carmichael number is an odd, composite, squarefree integer n = p_1 * p_2 * ... * p_k
-#    (k >= 3, with distinct odd primes 3 <= p_1 < p_2 < ... < p_k) such that (p_i + 1) | (n + 1)
-#    for every prime factor p_i of n. Because n is squarefree, its abundancy index is:
-#
-#        I(n) = sigma(n) / n = prod_{i=1..k} (p_i + 1) / p_i = prod_{i=1..k} (1 + 1 / p_i)
-#
-#    To find successive abundancy records, we start with threshold T = 1/1 and lower
-#    bound A = 1. Each step finds the smallest Lucas-Carmichael number n >= A with I(n) > T,
-#    records n, updates T <- sigma(n)/n in lowest terms, and continues from A <- n + 1.
-#
-# 2. Prefix-Tree Decomposition (n = m * Q) & Congruence Constraints
-#    We construct squarefree odd prefixes m = p_1 * ... * p_d (3 <= p_1 < ... < p_d) via DFS,
-#    tracking m, sigma(m), and L = lcm_{p | m}(p + 1). Any completion n = m * Q (where Q = 1 or
-#    Q is a product of primes > p_d) must satisfy:
-#      - Coprimality: Because m | n and (p + 1) | (n + 1), gcd(m, p + 1) = 1 for every prime p | n.
-#        In particular, 3 | m forbids future primes p == 2 (mod 3), and 5 | m forbids p == 4 (mod 5).
-#      - Modular residue of Q: L | (n + 1) implies m * Q == -1 (mod L). Since gcd(m, L) = 1,
-#        Q is restricted to the single arithmetic progression Q == -m^(-1) (mod L), i.e.,
-#        Q = F + t * L for integers t >= 0, and L - 1 <= n <= B.
-#
-# 3. Key Algorithmic & Data-Structure Optimizations
-#    - Exponential Interval Doubling & Dynamic Bound Tightening: Searches disjoint doubling
-#      intervals [A, min(B_max, max(2^16, 2*A))]. Whenever a valid candidate n is discovered,
-#      the active upper bound B is immediately tightened to n - 1, pruning all larger branches.
-#    - 4-Way Modular Filtered Abundancy Tables: Maintains lazy cumulative tables of ln(p) and
-#      ln(1 + 1/p) partitioned by gcd(m, 15) into 4 congruence classes (all odd primes; p != 2 mod 3;
-#      p != 4 mod 5; and both) so upper bounds on future abundancy gain remain tight.
-#    - Minimum Remaining Factors (r_min) & Root Upper Bound: Binary-searches the filtered
-#      cumulative abundancy table to find the minimum number of additional primes r_min needed
-#      to surpass ln(T) within log-budget ln(B/m). Since the next prime p is the smallest of at
-#      least r_min remaining factors, p <= floor((B/m)^(1 / r_min)).
-#    - O(1) Amortized Sliding-Window Pruning & Early Exit: As candidate primes p increase, the
-#      remaining log-budget ln(B / (m*p)) decreases monotonically. A right-advancing window pointer
-#      computes the maximum possible abundancy gain in O(1) amortized time, pruning unviable
-#      children and terminating the p-loop immediately when the congruence class does not change.
-#    - Child Congruence Lookahead & Unique-Cofactor Short-Circuiting: Computes F' == -(m*p)^(-1)
-#      (mod L') before recursing, pruning subtrees with F' > floor(B/(m*p)) and directly testing
-#      F' without recursion whenever F' + L' > floor(B/(m*p)) makes F' the unique candidate.
-#    - Forced Cofactor Enumeration: When floor(B/m) fits in 128 bits and the arithmetic progression
-#      Q = F + t*L contains sufficiently few candidates compared to the prime-counting estimate
-#      of child branches, directly enumerates and factors Q in increasing order.
-#    - Hybrid Last-Prime Completion (r_min = 1, Q = q): For a single prime q > p_d, divisibility
-#      (q + 1) | (m*q + 1) = m*(q + 1) - (m - 1) is equivalent to (q + 1) | (m - 1), while
-#      sigma(m)*(q + 1)/(m*q) > T_n/T_d yields q <= floor((sigma(m)*T_d - 1) / (T_n*m - sigma(m)*T_d)).
-#      When the progression F + t*L has >= 64 steps, we iterate over divisors(m - 1); otherwise
-#      we walk F + t*L directly using native integer arithmetic whenever bounds fit.
-#    - Packed Binary Prime Buffer & Chunked Streaming: Stores cached primes up to 10^8 in a
-#      compact binary buffer (4 bytes 'L<' below 2^32, upgrading to 8 bytes 'Q<' above 2^32) and
-#      streams primes beyond 10^8 in fixed chunks without growing RAM.
-# =========================================================================================
+# How the search works
+# --------------------
+#   * By definition, a composite integer n = p_1 * ... * p_k (k >= 3) is a Lucas-Carmichael
+#     number iff it is squarefree and (p_i + 1) | (n + 1) for every prime p_i | n (which
+#     forces n to be odd). At depth d with partial product m = p_1 * ... * p_d and
+#     L = lcm(p_1 + 1, ..., p_d + 1), any completion n = m * Q <= B must satisfy
+#     m * Q == -1 (mod L), so Q == -m^(-1) (mod L).
+#   * Abundancy index pruning:  For m * Q <= B with all prime factors of Q >= min_p,
+#     log(sigma(m * Q)/(m * Q)) is bounded above by summing log(1 + 1/q) over the smallest
+#     allowed primes >= min_p whose logarithms sum to at most log(B/m).  Since n is squarefree
+#     and (r + 1) | (n + 1) for any prime r | m, no prime factor q | Q can satisfy
+#     q == -1 (mod r) (otherwise r | (q + 1) | (n + 1), contradicting r | n).  Primes with
+#     q == -1 (mod r) are excluded for every r in {3, 5, 7, 11, 13} dividing m.  Beyond the
+#     cached table (TABLE_MAX), a rigorous analytic bound is used.
+#   * Monotone binary search cutoff:  For p > 13, the child m * p inherits the same congruence
+#     table, so viability under the abundancy bound is monotonically non-increasing in p; the
+#     largest viable p is found once per node via binary search.
+#   * Dead-child prefiltering:  Most candidate children p have least valid cofactor
+#     Q' == -(m * p)^(-1) (mod lcm(L, p + 1)) larger than B / (m * p).  Whenever m * p,
+#     L * (p + 1), ceil(A/m), and floor(B/m) fit in 60 bits, this is checked in native machine
+#     integers before touching GMP.
+#   * Early coprimality test:  gcd(m, p + 1) = 1 is checked first, skipping per-child setup
+#     for the ~70% of primes that fail it.
+#   * Direct cofactor factoring:  When only one candidate Q' exists in a child subtree, or when
+#     few candidates remain in the arithmetic progression Q == -m^(-1) (mod L) and B/m fits in
+#     FORCE_BITS, candidates are factored directly rather than branching further.
+#   * Final single prime q > max_p:  When one prime factor suffices (r_min = 1), (q + 1) | (m - 1)
+#     and q satisfies an explicit upper bound from sigma(m)*(q + 1)/(m * q) > Tn/Td.  Depending
+#     on the number of steps, we either iterate over even divisors of (m - 1) or walk the
+#     arithmetic progression q == -m^(-1) (mod L).
 
 use v5.36;
 use strict;
@@ -74,92 +48,93 @@ use Math::GMPz             qw(:mpz);
 use Math::Prime::Util 0.74 qw(:all);
 use Math::Prime::Util::GMP ();
 
+use constant {
+              LOG2        => log(2),
+              PRIME_CHUNK => 1 << 16,
+              FORCE_BITS  => 128,
+              FORCE_COUNT => 16,
+              FORCE_RATIO => 0.3,
+              STEP_DIV    => 64,
+              TABLE_MAX   => 300_000,
+             };
+
 # Maximum value accepted by GMP's *_ui functions (2^32 - 1 on 32-bit GMP / Windows, 2^64 - 1 on 64-bit GMP)
 my $ULONG_MAX = do {
     my $z = Rmpz_init_set_str('4294967295', 10);
     Rmpz_add_ui($z, $z, 1);
     Rmpz_fits_ulong_p($z) ? ~0 : 4294967295;
 };
-my $MAX_UI_PRIME = $ULONG_MAX - 2000;
+my $MAX_UI_PRIME = $ULONG_MAX - 1000;
 
-# ---------------------------------------------------------------------------
-# Solver factory: returns  find($thresh_num, $thresh_den, $start_str, $max_str)
-# that finds the smallest Lucas-Carmichael number n in [start, max] with
-# sigma(n)/n > thresh_num / thresh_den (undef if none exists).
-# ---------------------------------------------------------------------------
+sub lucas_carmichael_abundancy_records ($max_limit, $callback) {
 
-sub make_abundant_lucas_carmichael_solver {
+    # -----------------------------------------------------------------------
+    # Search state & reusable GMP scratch buffers
+    # -----------------------------------------------------------------------
 
-    my $force_bits  = 128;            # maximum bit length for forced cofactor factoring
-    my $force_count = 16;             # always factor directly when at most this many candidates remain
-    my $force_ratio = 0.75;           # also factor directly when candidates <= force_ratio * estimated children
-    my $step_div    = 64;             # use divisors(m - 1) when last-prime progression has >= this many steps
-    my $table_max   = 100_000_000;    # maximum prime cached in the packed binary table
-    my $prime_chunk = 1_000_000;      # sieve chunk size for extending cache or streaming beyond table_max
-    my $log2        = log(2);
+    my $NULL = $Math::GMPz::NULL;
 
-    # ---- solver state ---------------------------------------------------------
+    my $upper_bound = Rmpz_init();    # current inclusive upper bound B; lowered on every find
+    my $log_bound   = 0.0;            # natural logarithm of B
+    my $bound_gen   = 0;              # incremented whenever B is lowered
+    my $best_n      = Rmpz_init();
+    my $best_sigma  = Rmpz_init();
+    my $found_best  = 0;
 
-    my $gmp_null = $Math::GMPz::NULL;
+    # Threshold sigma(n)/n > Tn/Td
+    my ($THRESH_NUM, $THRESH_DEN) = (Rmpz_init(), Rmpz_init());
+    my $log_thresh = 0.0;
 
-    my $upper_bound     = Rmpz_init();    # current inclusive upper bound B; lowered on every find
-    my $log_upper_bound = 0.0;            # natural logarithm of B
-    my $best_n          = Rmpz_init();
-    my $best_sigma      = Rmpz_init();
-    my $has_best        = 0;
+    # Small primes r for which p == -1 (mod r) exclusions are precomputed
+    my @SMALL_PRIMES = (3, 5, 7, 11, 13);
+    my %PRIME_BIT    = (3 => 1, 5 => 2, 7 => 4, 11 => 8, 13 => 16);
 
-    # Abundancy threshold: sigma(n)/n > target_num / target_den
-    my ($target_num, $target_den) = (Rmpz_init(), Rmpz_init());
-    my $log_target = 0.0;
+    # Scratch values (never live across a recursive call)
+    my ($tmp,       $tmp2,    $tmp3,    $tmp4,        $first_q, $cur_q, $n_plus_1,     $m_minus_1, $cand_n, $cand_sigma) = map { Rmpz_init() } 1 .. 10;
+    my ($child_lcm, $child_m, $child_q, $child_max_q, $lower_q, $max_q, $min_q_from_a, $root_q,    $base_q)              = map { Rmpz_init() } 1 .. 9;
 
-    # Compact packed binary prime buffer: 4 bytes/prime ('L<') below 2^32,
-    # upgraded on demand to 8 bytes/prime ('Q<') above 2^32.
-    my $prime_buf          = '';
-    my $prime_count        = 0;
-    my $cached_prime_limit = 2;
-    my $record_bytes       = 4;
-    my $pack_fmt           = 'L<';
-    my $unpack_fmt         = 'L<';
+    my @PREFIX_M     = map { Rmpz_init() } 0 .. 100;    # m = p_1 * ... * p_d at depth d
+    my @PREFIX_SIGMA = map { Rmpz_init() } 0 .. 100;    # sigma(m)
+    my @PREFIX_LCM   = map { Rmpz_init() } 0 .. 100;    # lcm(p_1 + 1, ..., p_d + 1)
 
-    # Decoupled abundancy log tables (extended lazily ONLY while sigma(m)/m <= T):
-    #   tab 0: all odd primes                               (gcd(m, 15) == 1)
-    #   tab 1: odd primes p != 2 (mod 3)                    (3 | m, 5 !| m)
-    #   tab 2: odd primes p != 4 (mod 5)                    (5 | m, 3 !| m)
-    #   tab 3: odd primes p != 2 (mod 3) and p != 4 (mod 5) (15 | m)
-    my (@prime_log, @abundancy_log);
-    my @cum_log_p          = ([0.0], [0.0], [0.0], [0.0]);
-    my @cum_log_abundancy  = ([0.0], [0.0], [0.0], [0.0]);
-    my @filtered_prime_idx = ([], [], [], []);
-    my $log_table_count    = 0;    # number of prime indices populated in the log tables
+    # Cumulative abundancy tables indexed by bitmask of @SMALL_PRIMES dividing m:
+    #   TABLE_PRIMES[mask]    = odd primes p with p != -1 (mod r) for all r in mask
+    #   TABLE_CUM_LOG_P[mask] = prefix sums of log(p), starting with 0.0
+    #   TABLE_CUM_GAIN[mask]  = prefix sums of log(1 + 1/p), starting with 0.0
+    #   TABLE_NEXT_P[mask]    = next integer to sieve up to TABLE_MAX
+    my (@TABLE_PRIMES, @TABLE_CUM_LOG_P, @TABLE_CUM_GAIN, @TABLE_NEXT_P);
 
-    # Scratch GMP variables (never live across a recursive call)
-    my ($tmp1, $tmp2, $tmp3, $first_cofactor, $base_residue, $cofactor, $cand_n_plus_1, $m_minus_1, $cand_n, $cand_sigma) =
-      map { Rmpz_init() } 1 .. 10;
-    my ($child_lcm, $child_m, $child_first_q, $max_cofactor, $min_cofactor, $max_q_by_bound, $min_q_by_lower, $root_bound) =
-      map { Rmpz_init() } 1 .. 8;
+    # -----------------------------------------------------------------------
+    # Auxiliary functions
+    # -----------------------------------------------------------------------
 
-    my @depth_m     = map { Rmpz_init() } 0 .. 100;    # prefix product m at every depth
-    my @depth_sigma = map { Rmpz_init() } 0 .. 100;    # sigma(m) at every depth
-    my @depth_lcm   = map { Rmpz_init() } 0 .. 100;    # lcm(p + 1) at every depth
-
-    # ---- helpers --------------------------------------------------------------
+    my sub mpz_to_uv ($z) {
+        return Rmpz_fits_ulong_p($z) ? Rmpz_get_ui($z) : 0 + Rmpz_get_str($z, 10);
+    }
 
     my sub mpz_log ($z) {
         my ($mantissa, $exp2) = Rmpz_get_d_2exp($z);
-        return $mantissa > 0 ? log($mantissa) + $exp2 * $log2 : 0.0;
+        return $mantissa > 0 ? log($mantissa) + $exp2 * LOG2 : 0.0;
     }
 
     my sub set_bound ($z) {
         Rmpz_set($upper_bound, $z);
-        $log_upper_bound = mpz_log($upper_bound);
+        $log_bound = mpz_log($upper_bound);
+        ++$bound_gen;
     }
 
-    my sub record_candidate ($n, $sig) {
+    my sub set_threshold ($num_str, $den_str) {
+        Rmpz_set_str($THRESH_NUM, $num_str, 10);
+        Rmpz_set_str($THRESH_DEN, $den_str, 10);
+        $log_thresh = mpz_log($THRESH_NUM) - mpz_log($THRESH_DEN);
+    }
+
+    my sub record_solution ($n, $sigma) {
         Rmpz_set($best_n,     $n);
-        Rmpz_set($best_sigma, $sig);
-        $has_best = 1;
-        Rmpz_sub_ui($tmp1, $n, 1);    # strictly smaller numbers only from now on
-        set_bound($tmp1);
+        Rmpz_set($best_sigma, $sigma);
+        $found_best = 1;
+        Rmpz_sub_ui($tmp, $n, 1);    # strictly smaller numbers only from now on
+        set_bound($tmp);
     }
 
     my sub z_is_prime ($z) {
@@ -168,337 +143,409 @@ sub make_abundant_lucas_carmichael_solver {
           : Math::Prime::Util::GMP::is_prime(Rmpz_get_str($z, 10));
     }
 
-    # sigma(n)/n > target_num / target_den  <=>  sigma(n) * target_den > target_num * n
-    my sub above_threshold ($n, $sig) {
-        Rmpz_mul($tmp2, $sig, $target_den);
-        Rmpz_mul($tmp3, $n,   $target_num);
+    # Exact check: sigma(n)/n > Tn/Td  <=>  sigma(n) * Td > Tn * n
+    my sub exceeds_threshold ($n, $sigma) {
+        Rmpz_mul($tmp2, $sigma, $THRESH_DEN);
+        Rmpz_mul($tmp3, $n,     $THRESH_NUM);
         return Rmpz_cmp($tmp2, $tmp3) > 0;
     }
 
-    my sub upgrade_prime_table {
-        return if $record_bytes == 8;
+    my sub extend_abundancy_table ($mask, $upto) {
 
-        my $new_buf = '';
-        for (my $offset = 0 ; $offset < $prime_count ; $offset += 100_000) {
-            my $take = $prime_count - $offset;
-            $take = 100_000 if $take > 100_000;
-            my @primes_slice = unpack('L<*', substr($prime_buf, $offset * 4, $take * 4));
-            $new_buf .= pack('Q<*', @primes_slice);
+        if (!$TABLE_PRIMES[$mask]) {
+            $TABLE_PRIMES[$mask]    = [];
+            $TABLE_CUM_LOG_P[$mask] = [0.0];
+            $TABLE_CUM_GAIN[$mask]  = [0.0];
+            $TABLE_NEXT_P[$mask]    = 3;
         }
 
-        $prime_buf    = $new_buf;
-        $record_bytes = 8;
-        $pack_fmt     = 'Q<';
-        $unpack_fmt   = 'Q<';
-    }
+        $upto = TABLE_MAX if $upto > TABLE_MAX;
+        my $start = $TABLE_NEXT_P[$mask];
+        return if $start > $upto;
 
-    my sub prime_at ($idx) {
-        return unpack($unpack_fmt, substr($prime_buf, $idx * $record_bytes, $record_bytes));
-    }
+        my @excluded_moduli = grep { $mask & $PRIME_BIT{$_} } @SMALL_PRIMES;
+        my ($primes, $cum_log_p, $cum_gain) = ($TABLE_PRIMES[$mask], $TABLE_CUM_LOG_P[$mask], $TABLE_CUM_GAIN[$mask]);
+        my ($sum_log_p, $sum_gain) = ($cum_log_p->[-1], $cum_gain->[-1]);
 
-    # Extend packed binary prime buffer up to $limit in fixed chunks
-    my sub extend_primes ($limit) {
-        return if $limit <= $cached_prime_limit;
-
-        for (my $lo = $cached_prime_limit + 1 ; $lo <= $limit ; $lo += $prime_chunk) {
-            my $hi = $lo + $prime_chunk - 1;
-            $hi = $limit if $hi > $limit;
-            upgrade_prime_table() if $hi > 0xffffffff && $record_bytes == 4;
-
-            my $list = primes($lo, $hi);
-            $prime_buf .= pack($pack_fmt . '*', @$list);
-            $prime_count += scalar(@$list);
+      PRIME: foreach my $p (@{primes($start, $upto)}) {
+            for my $r (@excluded_moduli) { next PRIME if $p % $r == $r - 1 }
+            $sum_log_p += log($p);
+            $sum_gain  += log(1 + 1 / $p);
+            push @$primes,    $p;
+            push @$cum_log_p, $sum_log_p;
+            push @$cum_gain,  $sum_gain;
         }
 
-        $cached_prime_limit = $limit;
+        $TABLE_NEXT_P[$mask] = $upto + 1;
     }
 
-    # Ensure packed table covers index $idx (up to $table_max)
-    my sub ensure_prime_index ($idx) {
-        while ($idx >= $prime_count && $cached_prime_limit < $table_max) {
-            my $next_limit = $cached_prime_limit < 1024 ? 2048 : 2 * $cached_prime_limit;
-            $next_limit = $table_max if $next_limit > $table_max;
-            extend_primes($next_limit);
-        }
-    }
-
-    # Lazily extend abundancy log tables up to prime index $target_idx (inclusive)
-    my sub extend_log_tables ($target_idx) {
-        return if $target_idx < $log_table_count;
-
-        ensure_prime_index($target_idx);
-        my $end = $target_idx < $prime_count ? $target_idx : ($prime_count - 1);
-        return if $end < $log_table_count;
-
-        my ($c0, $c1, $c2, $c3) = @cum_log_p;
-        my ($a0, $a1, $a2, $a3) = @cum_log_abundancy;
-        my ($x0, $x1, $x2, $x3) = @filtered_prime_idx;
-
-        # Unpack slice in bulk to avoid repeated substr/unpack overhead
-        my $take  = $end - $log_table_count + 1;
-        my @slice = unpack($unpack_fmt . '*', substr($prime_buf, $log_table_count * $record_bytes, $take * $record_bytes));
-
-        foreach my $p (@slice) {
-            my ($log_p, $log_ab) = (log($p), log(1 + 1 / $p));
-            push @prime_log,     $log_p;
-            push @abundancy_log, $log_ab;
-
-            push @$x0, scalar(@$c0) - 1;
-            push @$c0, $c0->[-1] + $log_p;
-            push @$a0, $a0->[-1] + $log_ab;
-
-            my $ok_mod3 = ($p % 3 != 2);
-            my $ok_mod5 = ($p % 5 != 4);
-
-            push @$x1, scalar(@$c1) - 1;
-            if ($ok_mod3) {
-                push @$c1, $c1->[-1] + $log_p;
-                push @$a1, $a1->[-1] + $log_ab;
-            }
-
-            push @$x2, scalar(@$c2) - 1;
-            if ($ok_mod5) {
-                push @$c2, $c2->[-1] + $log_p;
-                push @$a2, $a2->[-1] + $log_ab;
-            }
-
-            push @$x3, scalar(@$c3) - 1;
-            if ($ok_mod3 && $ok_mod5) {
-                push @$c3, $c3->[-1] + $log_p;
-                push @$a3, $a3->[-1] + $log_ab;
-            }
-        }
-
-        $log_table_count = $end + 1;
-    }
-
-    # Ensure filtered table $filter_tab has enough primes past $start_fidx to exceed $log_budget
-    my sub ensure_budget ($filter_tab, $start_fidx, $log_budget) {
-        my $cump = $cum_log_p[$filter_tab];
-        while ($#$cump <= $start_fidx || $cump->[-1] - $cump->[$start_fidx] <= $log_budget + 1e-12) {
-            my $prev = $log_table_count;
-            extend_log_tables($log_table_count < 512 ? 1024 : 2 * $log_table_count - 1);
-            last if $log_table_count == $prev;
-        }
-    }
-
-    # Minimum number of primes >= prime_at($prime_idx) (in filtered table $filter_tab) needed so that
-    # current log(sigma(m)/m) = $log_abundancy exceeds $log_target. Returns ($min_primes_rem, $possible).
-    my sub min_primes_needed ($filter_tab, $prime_idx, $log_abundancy, $total_log_budget, $min_needed_factors) {
-        my $needed_gain = $log_target - $log_abundancy - 1e-12;
-        return ($min_needed_factors, 1) if $needed_gain <= 0.0;
-
-        extend_log_tables($prime_idx);
-        return ($min_needed_factors, 1) if $prime_idx >= $log_table_count;
-
-        my $start_fidx = $filtered_prime_idx[$filter_tab][$prime_idx];
-        my $cump       = $cum_log_p[$filter_tab];
-        my $cumab      = $cum_log_abundancy[$filter_tab];
-
-        while ($#$cumab <= $start_fidx + $min_needed_factors || $cumab->[-1] - $cumab->[$start_fidx] <= $needed_gain) {
-
-            # Stop immediately if the smallest primes needed already exceed the logarithmic budget log(B/m)
-            return ($min_needed_factors, 0)
-              if $#$cump > $start_fidx + $min_needed_factors
-              && $cump->[-1] - $cump->[$start_fidx] > $total_log_budget + 1e-12;
-
-            my $prev = $log_table_count;
-            extend_log_tables($log_table_count < 512 ? 1024 : 2 * $log_table_count - 1);
-            return ($min_needed_factors, 1) if $log_table_count == $prev;
-        }
-
-        # Binary search for smallest r >= $min_needed_factors with cumab[start_fidx + r] - cumab[start_fidx] > needed_gain
-        my ($lo, $hi) = ($min_needed_factors, $#$cumab - $start_fidx);
-        my $base_ab = $cumab->[$start_fidx];
+    # Count of elements in sorted array $arr strictly less than $x
+    my sub lower_bound_index ($arr, $x) {
+        my ($lo, $hi) = (0, scalar(@$arr));
         while ($lo < $hi) {
             my $mid = ($lo + $hi) >> 1;
-            if   ($cumab->[$start_fidx + $mid] - $base_ab > $needed_gain) { $hi = $mid }
-            else                                                          { $lo = $mid + 1 }
+            if   ($arr->[$mid] < $x) { $lo = $mid + 1 }
+            else                     { $hi = $mid }
         }
-
-        return ($lo, 0) if $cump->[$start_fidx + $lo] - $cump->[$start_fidx] > $total_log_budget + 1e-12;
-        return ($lo, 1);
+        return $lo;
     }
 
-    # Test whether candidate cofactor Q (with all prime factors >= $p_min and at least
-    # $min_factors prime factors) yields a valid Lucas-Carmichael number n = m * Q with sigma(n)/n > T.
-    # Sets $cand_n and $cand_sigma on success.
-    my sub test_cofactor ($m_cur, $sig_cur, $cand_cofactor, $p_min, $min_factors) {
+    # Rigorous upper bound for sum log(1 + 1/q) over distinct allowed primes q >= x
+    # whose logarithms sum to at most $log_budget.
+    #
+    # Math note: Since log(1 + 1/t) / log(t) is strictly decreasing for t > 1, any prime
+    # q >= x_tail beyond the cached table contributes at most log(1 + 1/x_tail) per unit
+    # of log(x_tail), so at most floor(rem_budget / log(x_tail)) such primes can fit.
+    my sub max_abundancy_gain ($mask, $x, $log_budget) {
 
-        if (Rmpz_fits_ulong_p($cand_cofactor)) {
-            my $q_ui = Rmpz_get_ui($cand_cofactor);
-            return 0 if !is_rough($q_ui, $p_min);
+        return 0.0 if $log_budget <= 0.0;
 
-            # If Q < p_min^2, Q cannot be composite -> Q must be prime and (Q + 1) | (m - 1)
-            if ($q_ui < $ULONG_MAX && $p_min <= 4294967295 && $q_ui < $p_min * $p_min) {
+        extend_abundancy_table($mask, 3) if !$TABLE_PRIMES[$mask];
+
+        my $primes    = $TABLE_PRIMES[$mask];
+        my $cum_log_p = $TABLE_CUM_LOG_P[$mask];
+        my $cum_gain  = $TABLE_CUM_GAIN[$mask];
+        my $idx0      = lower_bound_index($primes, $x);
+
+        while ($TABLE_NEXT_P[$mask] <= TABLE_MAX && ($idx0 >= @$primes || $cum_log_p->[-1] - $cum_log_p->[$idx0] <= $log_budget)) {
+            extend_abundancy_table($mask, 2 * $TABLE_NEXT_P[$mask]);
+            $idx0 = lower_bound_index($primes, $x);
+        }
+
+        my $count = scalar(@$primes);
+
+        # x lies beyond the precomputed table: use pure analytic bound
+        if ($idx0 >= $count) {
+            my $x_tail = ($x > $TABLE_NEXT_P[$mask]) ? $x : $TABLE_NEXT_P[$mask];
+            return int($log_budget / log($x_tail)) * log(1 + 1 / $x_tail);
+        }
+
+        my $base_log_p = $cum_log_p->[$idx0];
+
+        # All cached primes >= x fit in the budget: add analytic tail for primes >= x_tail
+        if ($cum_log_p->[$count] - $base_log_p <= $log_budget) {
+            my $x_tail = $TABLE_NEXT_P[$mask];
+            my $k      = int(($log_budget - ($cum_log_p->[$count] - $base_log_p)) / log($x_tail));
+            return $cum_gain->[$count] - $cum_gain->[$idx0] + $k * log(1 + 1 / $x_tail);
+        }
+
+        # Binary search for the largest prefix of cached primes >= x fitting in $log_budget
+        my ($lo, $hi) = ($idx0, $count);
+        while ($lo < $hi) {
+            my $mid = ($lo + $hi + 1) >> 1;
+            if   ($cum_log_p->[$mid] - $base_log_p <= $log_budget) { $lo = $mid }
+            else                                                   { $hi = $mid - 1 }
+        }
+
+        return $cum_gain->[$lo] - $cum_gain->[$idx0];
+    }
+
+    # Minimum number of allowed primes >= $x needed to raise log(sigma(m)/m) = $log_abund
+    # above $log_thresh. Returns ($min_rem_primes, $is_feasible), where $is_feasible is 0
+    # if even the cheapest such primes exceed $log_budget = log(B/m).
+    my sub min_primes_needed ($mask, $x, $log_abund, $log_budget, $min_factors) {
+
+        my $needed_gain = $log_thresh - $log_abund - 1e-12;
+        return ($min_factors, 1) if $needed_gain <= 0.0;
+
+        extend_abundancy_table($mask, 3) if !$TABLE_PRIMES[$mask];
+
+        my $primes    = $TABLE_PRIMES[$mask];
+        my $cum_log_p = $TABLE_CUM_LOG_P[$mask];
+        my $cum_gain  = $TABLE_CUM_GAIN[$mask];
+        my $idx0      = lower_bound_index($primes, $x);
+
+        while ($TABLE_NEXT_P[$mask] <= TABLE_MAX && ($idx0 >= @$primes || $cum_gain->[-1] - $cum_gain->[$idx0] <= $needed_gain)) {
+            last if $idx0 < @$primes && $cum_log_p->[-1] - $cum_log_p->[$idx0] > $log_budget + 1e-12;
+            extend_abundancy_table($mask, 2 * $TABLE_NEXT_P[$mask]);
+            $idx0 = lower_bound_index($primes, $x);
+        }
+
+        my $count = scalar(@$primes);
+        my $r;
+
+        if ($idx0 < $count && $cum_gain->[$count] - $cum_gain->[$idx0] > $needed_gain) {
+            my ($lo, $hi) = (1, $count - $idx0);
+            while ($lo < $hi) {
+                my $mid = ($lo + $hi) >> 1;
+                if   ($cum_gain->[$idx0 + $mid] - $cum_gain->[$idx0] > $needed_gain) { $hi = $mid }
+                else                                                                 { $lo = $mid + 1 }
+            }
+            $r = $lo;
+        }
+        else {
+            # Cached primes alone do not suffice: each remaining prime >= x_tail adds <= log(1 + 1/x_tail)
+            my $cached_cnt  = ($idx0 < $count)                              ? $count - $idx0                           : 0;
+            my $cached_gain = ($idx0 < $count)                              ? $cum_gain->[$count] - $cum_gain->[$idx0] : 0.0;
+            my $x_tail      = ($idx0 < $count || $x < $TABLE_NEXT_P[$mask]) ? $TABLE_NEXT_P[$mask]                     : $x;
+            $r = $cached_cnt + int(($needed_gain - $cached_gain) / log(1 + 1 / $x_tail)) + 1;
+        }
+
+        $r = $min_factors if $r < $min_factors;
+
+        # Minimum possible logarithmic cost sum(log p) of $r allowed primes >= x
+        my $min_cost;
+        if ($idx0 + $r <= $count) {
+            $min_cost = $cum_log_p->[$idx0 + $r] - $cum_log_p->[$idx0];
+        }
+        else {
+            my $cached_cnt = ($idx0 < $count)                              ? $count - $idx0                             : 0;
+            my $cached_log = ($idx0 < $count)                              ? $cum_log_p->[$count] - $cum_log_p->[$idx0] : 0.0;
+            my $x_tail     = ($idx0 < $count || $x < $TABLE_NEXT_P[$mask]) ? $TABLE_NEXT_P[$mask]                       : $x;
+            $min_cost = $cached_log + ($r - $cached_cnt) * log($x_tail);
+        }
+
+        return ($r, ($min_cost > $log_budget + 1e-12) ? 0 : 1);
+    }
+
+    # True if the child m * p (p >= $x, table mask $child_mask) can still reach the threshold.
+    # Monotone in x: if it fails for x, it fails for every larger x.
+    my sub child_viable ($child_mask, $x, $log_abund, $log_m) {
+        my $child_log_abund = $log_abund + log(1 + 1 / $x);
+        return 1 if $child_log_abund > $log_thresh + 1e-12;
+        my $rem_budget = $log_bound - $log_m - log($x);
+        return 0 if $rem_budget < -1e-12;
+        return ($child_log_abund + max_abundancy_gain($child_mask, $x + 1, $rem_budget + 1e-12) > $log_thresh - 1e-12) ? 1 : 0;
+    }
+
+    # Test whether candidate cofactor Q (all prime factors >= $min_p, at least $min_factors
+    # distinct prime factors) yields a valid Lucas-Carmichael number n = m * Q with sigma(n)/n > T.
+    # Populates $cand_n and $cand_sigma on success.
+    my sub test_cofactor ($m_cur, $sigma_cur, $q_cand, $min_p, $min_factors) {
+
+        if (Rmpz_fits_ulong_p($q_cand)) {
+            my $q_ui = Rmpz_get_ui($q_cand);
+            return 0 if !is_rough($q_ui, $min_p);
+
+            # Since every prime factor of Q is >= min_p, Q < min_p^2 implies Q is prime,
+            # and (Q + 1) | (m * Q + 1) = m*(Q + 1) - (m - 1) reduces to (Q + 1) | (m - 1).
+            if ($min_p <= 4294967295 && $q_ui < $min_p * $min_p) {
                 return 0 if $min_factors > 1;
                 Rmpz_sub_ui($m_minus_1, $m_cur, 1);
                 return 0 if !Rmpz_divisible_ui_p($m_minus_1, $q_ui + 1);
                 return 0 if !is_prime($q_ui);
-                Rmpz_mul_ui($cand_n,     $m_cur,   $q_ui);
-                Rmpz_mul_ui($cand_sigma, $sig_cur, $q_ui + 1);
-                return above_threshold($cand_n, $cand_sigma);
+                Rmpz_mul_ui($cand_n,     $m_cur,     $q_ui);
+                Rmpz_mul_ui($cand_sigma, $sigma_cur, $q_ui + 1);
+                return exceeds_threshold($cand_n, $cand_sigma);
             }
 
             my @factors = factor_exp($q_ui);
             return 0 if @factors < $min_factors;
 
             Rmpz_mul_ui($cand_n, $m_cur, $q_ui);
-            Rmpz_add_ui($cand_n_plus_1, $cand_n, 1);
-            Rmpz_set($cand_sigma, $sig_cur);
+            Rmpz_add_ui($n_plus_1, $cand_n, 1);
+            Rmpz_set($cand_sigma, $sigma_cur);
 
             for my $pe (@factors) {
                 my ($prime, $exp) = @$pe;
                 return 0 if $exp != 1;
-                return 0 if !Rmpz_divisible_ui_p($cand_n_plus_1, $prime + 1);
+                return 0 if !Rmpz_divisible_ui_p($n_plus_1, $prime + 1);
                 Rmpz_mul_ui($cand_sigma, $cand_sigma, $prime + 1);
             }
 
-            return above_threshold($cand_n, $cand_sigma);
+            return exceeds_threshold($cand_n, $cand_sigma);
         }
 
-        my $q_str = Rmpz_get_str($cand_cofactor, 10);
-        return 0 if !is_rough($q_str, $p_min);
+        my $q_str = Rmpz_get_str($q_cand, 10);
+        return 0 if !is_rough($q_str, $min_p);
 
         my @factors = factor_exp($q_str);
         return 0 if @factors < $min_factors;
 
-        Rmpz_mul($cand_n, $m_cur, $cand_cofactor);
-        Rmpz_add_ui($cand_n_plus_1, $cand_n, 1);
-        Rmpz_set($cand_sigma, $sig_cur);
+        Rmpz_mul($cand_n, $m_cur, $q_cand);
+        Rmpz_add_ui($n_plus_1, $cand_n, 1);
+        Rmpz_set($cand_sigma, $sigma_cur);
 
         for my $pe (@factors) {
             my ($prime, $exp) = @$pe;
             return 0 if $exp != 1;
-            if (!ref($prime) && $prime < $ULONG_MAX) {
-                return 0 if !Rmpz_divisible_ui_p($cand_n_plus_1, $prime + 1);
+            if (!ref($prime) && length($prime) <= 20 && $prime < $ULONG_MAX) {
+                return 0 if !Rmpz_divisible_ui_p($n_plus_1, $prime + 1);
                 Rmpz_mul_ui($cand_sigma, $cand_sigma, $prime + 1);
             }
             else {
                 Rmpz_set_str($tmp3, "$prime", 10);
                 Rmpz_add_ui($tmp3, $tmp3, 1);
-                return 0 if !Rmpz_divisible_p($cand_n_plus_1, $tmp3);
+                return 0 if !Rmpz_divisible_p($n_plus_1, $tmp3);
                 Rmpz_mul($cand_sigma, $cand_sigma, $tmp3);
             }
         }
 
-        return above_threshold($cand_n, $cand_sigma);
+        return exceeds_threshold($cand_n, $cand_sigma);
     }
 
-    # ---- search of numbers n = m * Q (Q = 1 or product of larger primes) -------
+    # Branch-and-bound search over n = m * Q in [min_n, upper_bound]
+    my sub search_range ($min_n_in) {
 
-    my sub search_root ($min_n_in) {
+        my $min_n = Rmpz_init_set($min_n_in);
 
-        my $lower_bound = Rmpz_init_set($min_n_in);
+        Rmpz_set_ui($PREFIX_M[0],     1);
+        Rmpz_set_ui($PREFIX_SIGMA[0], 1);
+        Rmpz_set_ui($PREFIX_LCM[0],   1);
 
-        Rmpz_set_ui($depth_m[0],     1);
-        Rmpz_set_ui($depth_sigma[0], 1);
-        Rmpz_set_ui($depth_lcm[0],   1);
-
-        # Search node: m = $depth_m[$depth], sigma(m) = $depth_sigma[$depth], L = $depth_lcm[$depth];
-        # next primes >= $min_prime. If $prime_idx >= 0, $min_prime = prime_at($prime_idx);
-        # if $prime_idx < 0, $min_prime = $p_min (beyond cached table).
-        # $filter_tab is the filtered prime table index (0..3) determined by gcd(m, 15).
         my $search;
-        $search = sub ($depth, $p_min, $prime_idx, $log_m, $log_abundancy, $filter_tab) {
 
-            my $m   = $depth_m[$depth];
-            my $sig = $depth_sigma[$depth];
-            my $lcm = $depth_lcm[$depth];
+        # Expand one child m * p of node (m, sigma, L) at depth $d; cheap non-GMP filters
+        # (coprimality, abundancy bound, native dead-child check) have already succeeded.
+        my $process_child = sub ($d, $m, $sigma, $lcm, $log_m, $log_abund, $p, $log_p, $log_abund_p, $next_p1, $next_p2, $child_mask) {
 
-            # ---- n = m itself (cofactor Q = 1; requires >= 3 prime factors) ----
-            if ($depth >= 3 && Rmpz_cmp($m, $lower_bound) >= 0) {
-                Rmpz_add_ui($tmp1, $m, 1);
-                if (Rmpz_divisible_p($tmp1, $lcm) && above_threshold($m, $sig)) {
-                    record_candidate($m, $sig);
+            Rmpz_lcm_ui($child_lcm, $lcm, $p + 1);
+
+            # Lucas-Carmichael requires L_2 | (n + 1), hence L_2 - 1 <= n <= B
+            Rmpz_sub_ui($tmp, $child_lcm, 1);
+            return if Rmpz_cmp($tmp, $upper_bound) > 0;
+
+            Rmpz_mul_ui($child_m, $m, $p);
+
+            # Completions Q' satisfy Q' == -(m * p)^(-1) (mod L_2), with Q' = 1 or Q' > p
+            Rmpz_invert($tmp, $child_m, $child_lcm) or return;
+            Rmpz_sub($child_q, $child_lcm, $tmp);
+
+            if (Rmpz_cmp_ui($child_q, 1) == 0) {
+
+                # Check Q' = 1 (n = m * p itself) directly
+                if ($d + 1 >= 3 && Rmpz_cmp($child_m, $min_n) >= 0) {
+                    Rmpz_mul_ui($tmp, $sigma, $p + 1);
+                    if (exceeds_threshold($child_m, $tmp)) {
+                        record_solution($child_m, $tmp);
+                        return;    # B is now child_m - 1, so no Q' > 1 can fit
+                    }
                 }
             }
 
-            if ($prime_idx >= 0) {
-                ensure_prime_index($prime_idx + 2);
-                $prime_idx = -1 if $prime_idx >= $prime_count;
-            }
-            my $min_prime = ($prime_idx >= 0) ? prime_at($prime_idx) : $p_min;
+            # Lower bound for Q' > 1: at least next_p1 (or next_p1 * next_p2 at d = 0) and ceil(A / (m*p))
+            Rmpz_set_ui($lower_q, $next_p1);
+            Rmpz_mul_ui($lower_q, $lower_q, $next_p2) if $d == 0;
+            Rmpz_cdiv_q($tmp, $min_n, $child_m);
+            Rmpz_set($lower_q, $tmp) if Rmpz_cmp($tmp, $lower_q) > 0;
 
-            Rmpz_fdiv_q($max_q_by_bound, $upper_bound, $m);
-            return if Rmpz_cmp_ui($max_q_by_bound, $min_prime) < 0;
+            # Lift child_q in its residue class (mod child_lcm) to the first value >= lower_q
+            if (Rmpz_cmp($child_q, $lower_q) < 0) {
+                Rmpz_sub($tmp, $lower_q, $child_q);
+                Rmpz_cdiv_q($tmp, $tmp, $child_lcm);
+                Rmpz_addmul($child_q, $tmp, $child_lcm);
+            }
+
+            Rmpz_fdiv_q($child_max_q, $upper_bound, $child_m);
+            return if Rmpz_cmp($child_q, $child_max_q) > 0;    # dead child: no completion <= B
+
+            # If child_q + child_lcm > child_max_q, child_q is the UNIQUE candidate Q' in this subtree
+            Rmpz_sub($tmp, $child_max_q, $child_q);
+            if (Rmpz_cmp($tmp, $child_lcm) < 0 && Rmpz_sizeinbase($child_q, 2) <= FORCE_BITS) {
+                Rmpz_mul_ui($tmp3, $sigma, $p + 1);
+                my $min_f = ($d + 1 >= 3) ? 1 : (3 - ($d + 1));
+                if (test_cofactor($child_m, $tmp3, $child_q, $next_p1, $min_f)) {
+                    record_solution($cand_n, $cand_sigma);
+                }
+                return;
+            }
+
+            if ($d + 1 >= scalar(@PREFIX_M)) {
+                push @PREFIX_M,     Rmpz_init();
+                push @PREFIX_SIGMA, Rmpz_init();
+                push @PREFIX_LCM,   Rmpz_init();
+            }
+
+            Rmpz_set($PREFIX_LCM[$d + 1], $child_lcm);
+            Rmpz_set($PREFIX_M[$d + 1],   $child_m);
+            Rmpz_mul_ui($PREFIX_SIGMA[$d + 1], $sigma, $p + 1);
+
+            $search->($d + 1, $next_p1, $log_m + $log_p, $log_abund + $log_abund_p, $child_mask);
+            return;
+        };
+
+        # Recursive search at depth d: m = PREFIX_M[d], sigma(m) = PREFIX_SIGMA[d], L = PREFIX_LCM[d],
+        # next primes >= $min_p, and $mask encoding which primes of @SMALL_PRIMES divide m.
+        $search = sub ($d, $min_p, $log_m, $log_abund, $mask) {
+
+            my $m     = $PREFIX_M[$d];
+            my $sigma = $PREFIX_SIGMA[$d];
+            my $lcm   = $PREFIX_LCM[$d];
+
+            # ---- Check n = m itself ----------------------------------------------
+            if ($d >= 3 && Rmpz_cmp($m, $min_n) >= 0) {
+                Rmpz_add_ui($tmp, $m, 1);
+                if (Rmpz_divisible_p($tmp, $lcm) && exceeds_threshold($m, $sigma)) {
+                    record_solution($m, $sigma);
+                }
+            }
+
+            Rmpz_fdiv_q($max_q, $upper_bound, $m);
+            return if Rmpz_cmp_ui($max_q, $min_p) < 0;
 
             # Minimum number of remaining primes needed to exceed threshold T
-            my $min_needed_factors = ($depth >= 2) ? 1 : (3 - $depth);
-            my ($min_primes_rem, $possible) =
-              ($prime_idx >= 0)
-              ? min_primes_needed($filter_tab, $prime_idx, $log_abundancy, $log_upper_bound - $log_m, $min_needed_factors)
-              : ($min_needed_factors, 1);
-            return if !$possible;
+            my $min_factors = ($d >= 2) ? 1 : (3 - $d);
+            my ($min_rem_primes, $feasible) = min_primes_needed($mask, $min_p, $log_abund, $log_bound - $log_m, $min_factors);
+            return if !$feasible;
 
-            # Any completion with >= r_min primes has smallest prime <= floor((B / m)^(1 / r_min))
-            my $max_next_prime;
-            if ($min_primes_rem <= 2) {
-                Rmpz_sqrt($root_bound, $max_q_by_bound);
-                $max_next_prime = Rmpz_fits_ulong_p($root_bound) ? Rmpz_get_ui($root_bound) : $MAX_UI_PRIME;
+            # Since Q >= min_p^(min_rem_primes) and Q <= floor(B/m), the smallest remaining prime
+            # cannot exceed floor((B/m)^(1 / min_rem_primes)).
+            my $max_p;
+            if ($min_rem_primes <= 2) {
+                Rmpz_sqrt($root_q, $max_q);
+                $max_p = Rmpz_fits_ulong_p($root_q) ? Rmpz_get_ui($root_q) : $MAX_UI_PRIME;
             }
             else {
-                Rmpz_root($root_bound, $max_q_by_bound, $min_primes_rem);
-                $max_next_prime = Rmpz_fits_ulong_p($root_bound) ? Rmpz_get_ui($root_bound) : $MAX_UI_PRIME;
-                return if $max_next_prime < $min_prime;
+                Rmpz_root($root_q, $max_q, $min_rem_primes);
+                $max_p = Rmpz_fits_ulong_p($root_q) ? Rmpz_get_ui($root_q) : $MAX_UI_PRIME;
+                return if $max_p < $min_p;
             }
-            $max_next_prime = $MAX_UI_PRIME if $max_next_prime > $MAX_UI_PRIME;
+            $max_p = 1 << 60      if $max_p > (1 << 60);
+            $max_p = $MAX_UI_PRIME if $max_p > $MAX_UI_PRIME;
 
-            Rmpz_cdiv_q($min_q_by_lower, $lower_bound, $m);    # Q >= ceil(A / m)
+            Rmpz_cdiv_q($min_q_from_a, $min_n, $m);    # Q >= ceil(A / m)
 
-            # Since L | (m*Q + 1), Q == -m^(-1) (mod L)
-            my $has_base_residue = 0;
+            my $has_base_q = 0;
             if (Rmpz_cmp_ui($lcm, 1) > 0) {
-                Rmpz_invert($base_residue, $m, $lcm) or return;
-                Rmpz_sub($base_residue, $lcm, $base_residue);
-                $has_base_residue = 1;
+                Rmpz_invert($tmp, $m, $lcm) or return;
+                Rmpz_sub($base_q, $lcm, $tmp);
+                $has_base_q = 1;
             }
 
-            # ---- forced completion -------------------------------------------
-            # Every completion is n = m*Q with m*Q == -1 (mod L): Q = F + t*L.
-            if ($has_base_residue) {
+            # ---- Forced completion when few candidates remain --------------------
+            # Every completion n = m * Q satisfies m * Q == -1 (mod L), so Q = first_q + t * L.
+            if ($has_base_q) {
 
-                Rmpz_set($first_cofactor, $base_residue);
+                Rmpz_set($first_q, $base_q);
 
-                # Q >= max(min_prime, ceil(A / m))
-                Rmpz_set_ui($min_cofactor, $min_prime);
-                Rmpz_set($min_cofactor, $min_q_by_lower) if Rmpz_cmp($min_q_by_lower, $min_cofactor) > 0;
+                # Enforce Q >= max(min_p, ceil(A / m))
+                Rmpz_set_ui($lower_q, $min_p);
+                Rmpz_set($lower_q, $min_q_from_a) if Rmpz_cmp($min_q_from_a, $lower_q) > 0;
 
-                if (Rmpz_cmp($first_cofactor, $min_cofactor) < 0) {
-                    Rmpz_sub($tmp1, $min_cofactor, $first_cofactor);
-                    Rmpz_cdiv_q($tmp1, $tmp1, $lcm);
-                    Rmpz_addmul($first_cofactor, $tmp1, $lcm);
+                if (Rmpz_cmp($first_q, $lower_q) < 0) {
+                    Rmpz_sub($tmp, $lower_q, $first_q);
+                    Rmpz_cdiv_q($tmp, $tmp, $lcm);
+                    Rmpz_addmul($first_q, $tmp, $lcm);
                 }
 
-                return if Rmpz_cmp($first_cofactor, $max_q_by_bound) > 0;    # no candidate at all
+                return if Rmpz_cmp($first_q, $max_q) > 0;    # no candidate in [lower_q, max_q]
 
-                if (Rmpz_sizeinbase($max_q_by_bound, 2) <= $force_bits) {
+                if (Rmpz_sizeinbase($max_q, 2) <= FORCE_BITS) {
 
-                    Rmpz_sub($tmp1, $max_q_by_bound, $first_cofactor);
-                    Rmpz_fdiv_q($tmp1, $tmp1, $lcm);
+                    Rmpz_sub($tmp, $max_q, $first_q);
+                    Rmpz_fdiv_q($tmp, $tmp, $lcm);
 
-                    if (Rmpz_fits_ulong_p($tmp1)) {
+                    if (Rmpz_fits_ulong_p($tmp)) {
 
-                        my $cand_count = Rmpz_get_ui($tmp1) + 1;
+                        my $cand_count = Rmpz_get_ui($tmp) + 1;
 
-                        # Compare candidate count against prime-counting estimate of child branches
-                        my $threshold_count = $force_count;
-                        if ($max_next_prime > $min_prime) {
-                            my $by_cost = $force_ratio * ($max_next_prime / log($max_next_prime) - $min_prime / log($min_prime > 2 ? $min_prime : 3));
-                            $threshold_count = $by_cost if $by_cost > $threshold_count;
+                        # Threshold scales with pi(max_p) - pi(min_p) ~ max_p/log(max_p) - min_p/log(min_p)
+                        my $force_limit = FORCE_COUNT;
+                        if (FORCE_RATIO > 0 && $max_p > $min_p) {
+                            my $scaled = FORCE_RATIO * ($max_p / log($max_p) - $min_p / log($min_p > 2 ? $min_p : 3));
+                            $force_limit = $scaled if $scaled > $force_limit;
                         }
 
-                        if ($cand_count <= $threshold_count) {
+                        if ($cand_count <= $force_limit) {
+                            Rmpz_set($cur_q, $first_q);
+                            my $min_f = ($d >= 2) ? 1 : (3 - $d);
 
-                            Rmpz_set($cofactor, $first_cofactor);
-                            my $min_f = ($depth >= 2) ? 1 : (3 - $depth);
-
-                            while (Rmpz_cmp($cofactor, $max_q_by_bound) <= 0) {
-                                if (test_cofactor($m, $sig, $cofactor, $min_prime, $min_f)) {
-                                    record_candidate($cand_n, $cand_sigma);
+                            while (Rmpz_cmp($cur_q, $max_q) <= 0) {
+                                if (test_cofactor($m, $sigma, $cur_q, $min_p, $min_f)) {
+                                    record_solution($cand_n, $cand_sigma);
                                     return;    # candidates are strictly increasing
                                 }
-                                Rmpz_add($cofactor, $cofactor, $lcm);
+                                Rmpz_add($cur_q, $cur_q, $lcm);
                             }
 
                             return;
@@ -507,357 +554,281 @@ sub make_abundant_lucas_carmichael_solver {
                 }
             }
 
-            # ---- children: primes p <= max_next_prime --------------------------------
-            if ($depth + 1 >= scalar(@depth_m)) {
-                push @depth_m,     Rmpz_init();
-                push @depth_sigma, Rmpz_init();
-                push @depth_lcm,   Rmpz_init();
+            # ---- Branch on next prime p <= max_p ---------------------------------
+            if ($d + 1 >= scalar(@PREFIX_M)) {
+                push @PREFIX_M,     Rmpz_init();
+                push @PREFIX_SIGMA, Rmpz_init();
+                push @PREFIX_LCM,   Rmpz_init();
             }
 
-            my $next_depth_m   = $depth_m[$depth + 1];
-            my $next_depth_sig = $depth_sigma[$depth + 1];
-            my $next_depth_lcm = $depth_lcm[$depth + 1];
+            # a) Small primes in @SMALL_PRIMES: each updates the child's congruence mask
+            foreach my $p (@SMALL_PRIMES) {
+                next if $p < $min_p;
+                last if $p > $max_p;
 
-            # Right-advancing sliding-window pointer state for child abundancy pruning
-            my @window_end_fidx = (-1, -1, -1, -1);
+                next if Rmpz_gcd_ui($NULL, $m, $p + 1) != 1;
 
-            # Evaluate a single candidate prime p (with next two primes p_next1, p_next2
-            # and child table index child_prime_idx, or -1 if beyond cached table).
-            # Returns 0 if monotone abundancy bound terminates the loop, 1 otherwise.
-            my $visit_prime = sub ($p, $log_p, $log_ab_p, $p_next1, $p_next2, $child_prime_idx, $idx_for_viability) {
+                my $child_mask = $mask | $PRIME_BIT{$p};
+                next if !child_viable($child_mask, $p, $log_abund, $log_m);
+                next if $log_bound - $log_m - log($p) < -1e-12;
 
-                my $rem_log_budget = $log_upper_bound - $log_m - $log_p;
-                return 0 if $rem_log_budget < -1e-12;
+                my $next_p1 = next_prime($p);
+                my $next_p2 = next_prime($next_p1);
 
-                # Cheapest filter first: p + 1 must be coprime to m
-                return 1 if Rmpz_gcd_ui($gmp_null, $m, $p + 1) != 1;
-
-                # Filtered table for child m' = m * p
-                my $child_tab = $filter_tab;
-                $child_tab |= 1 if $p == 3;
-                $child_tab |= 2 if $p == 5;
-
-                # Monotone abundancy check with O(1) amortized sliding window
-                my $child_log_ab = $log_abundancy + $log_ab_p;
-                if ($child_log_ab <= $log_target + 1e-12 && $idx_for_viability >= 0) {
-                    extend_log_tables($idx_for_viability + 1);
-                    if ($idx_for_viability + 1 < $log_table_count) {
-                        my $start_fidx = $filtered_prime_idx[$child_tab][$idx_for_viability + 1];
-                        my $cump       = $cum_log_p[$child_tab];
-                        my $base_log_p = $cump->[$start_fidx];
-
-                        ensure_budget($child_tab, $start_fidx, $rem_log_budget);
-
-                        my $end_fidx = $window_end_fidx[$child_tab];
-                        if ($end_fidx < $start_fidx) {
-                            my ($lo_b, $hi_b) = ($start_fidx, $#$cump);
-                            while ($lo_b < $hi_b) {
-                                my $mid = ($lo_b + $hi_b + 1) >> 1;
-                                if   ($cump->[$mid] - $base_log_p <= $rem_log_budget + 1e-12) { $lo_b = $mid }
-                                else                                                          { $hi_b = $mid - 1 }
-                            }
-                            $end_fidx = $lo_b;
-                        }
-                        else {
-                            $end_fidx = $#$cump if $end_fidx > $#$cump;
-                            while ($end_fidx < $#$cump && $cump->[$end_fidx + 1] - $base_log_p <= $rem_log_budget + 1e-12) {
-                                ++$end_fidx;
-                            }
-                            while ($end_fidx > $start_fidx && $cump->[$end_fidx] - $base_log_p > $rem_log_budget + 1e-12) {
-                                --$end_fidx;
-                            }
-                        }
-                        $window_end_fidx[$child_tab] = $end_fidx;
-
-                        my $max_gain = $cum_log_abundancy[$child_tab][$end_fidx] - $cum_log_abundancy[$child_tab][$start_fidx];
-                        if ($child_log_ab + $max_gain <= $log_target - 1e-12) {
-
-                            # If congruence class is unchanged, all larger primes also fail
-                            return ($child_tab == $filter_tab) ? 0 : 1;
-                        }
-                    }
-                }
-
-                Rmpz_lcm_ui($child_lcm, $lcm, $p + 1);
-
-                # L' divides n + 1, hence L' <= n + 1 <= B + 1 (i.e. L' - 1 <= n <= B)
-                Rmpz_sub_ui($tmp1, $child_lcm, 1);
-                return 1 if Rmpz_cmp($tmp1, $upper_bound) > 0;
-
-                Rmpz_mul_ui($child_m, $m, $p);
-
-                # Completions Q' satisfy Q' == -(m')^(-1) (mod L'), Q' = 1 or Q' > p
-                Rmpz_invert($child_first_q, $child_m, $child_lcm) or return 1;
-                Rmpz_sub($child_first_q, $child_lcm, $child_first_q);
-
-                if (Rmpz_cmp_ui($child_first_q, 1) == 0) {
-
-                    # Check Q' = 1 (n = m' itself) directly
-                    if ($depth + 1 >= 3 && Rmpz_cmp($child_m, $lower_bound) >= 0) {
-                        Rmpz_mul_ui($tmp1, $sig, $p + 1);
-                        if (above_threshold($child_m, $tmp1)) {
-                            record_candidate($child_m, $tmp1);
-                            return 1;    # B is now m' - 1, so no Q' > 1 can fit
-                        }
-                    }
-                }
-
-                # Lower bound min_cofactor for Q' > 1: at least p_next1 (or p_next1 * p_next2 at depth = 0) and ceil(A / m')
-                if ($depth == 0) {
-                    Rmpz_set_ui($min_cofactor, $p_next1);
-                    Rmpz_mul_ui($min_cofactor, $min_cofactor, $p_next2);
-                }
-                else {
-                    Rmpz_set_ui($min_cofactor, $p_next1);
-                }
-                Rmpz_cdiv_q($tmp1, $lower_bound, $child_m);
-                Rmpz_set($min_cofactor, $tmp1) if Rmpz_cmp($tmp1, $min_cofactor) > 0;
-
-                if (Rmpz_cmp($child_first_q, $min_cofactor) < 0) {
-                    Rmpz_sub($tmp1, $min_cofactor, $child_first_q);
-                    Rmpz_cdiv_q($tmp1, $tmp1, $child_lcm);
-                    Rmpz_addmul($child_first_q, $tmp1, $child_lcm);
-                }
-
-                Rmpz_fdiv_q($max_cofactor, $upper_bound, $child_m);
-
-                return 1 if Rmpz_cmp($child_first_q, $max_cofactor) > 0;
-
-                # If F' + L' > Q', F' is the UNIQUE candidate Q' in the entire child subtree
-                Rmpz_sub($tmp1, $max_cofactor, $child_first_q);
-                if (Rmpz_cmp($tmp1, $child_lcm) < 0 && Rmpz_sizeinbase($child_first_q, 2) <= $force_bits) {
-                    Rmpz_mul_ui($tmp3, $sig, $p + 1);
-                    my $min_f = ($depth + 1 >= 3) ? 1 : (3 - ($depth + 1));
-                    if (test_cofactor($child_m, $tmp3, $child_first_q, $p_next1, $min_f)) {
-                        record_candidate($cand_n, $cand_sigma);
-                    }
-                    return 1;
-                }
-
-                Rmpz_set($next_depth_lcm, $child_lcm);
-                Rmpz_set($next_depth_m,   $child_m);
-                Rmpz_mul_ui($next_depth_sig, $sig, $p + 1);
-
-                $search->($depth + 1, $p_next1, $child_prime_idx, $log_m + $log_p, $child_log_ab, $child_tab);
-                return 1;
-            };
-
-            my $done_children = 0;
-            my $stream_from   = $min_prime;
-
-            # 1) Iterate packed in-memory prime table first
-            if ($prime_idx >= 0) {
-                for (my $i = $prime_idx ; ; ++$i) {
-                    ensure_prime_index($i + 2);
-                    last if $i >= $prime_count;
-
-                    my $p = prime_at($i);
-                    if ($p > $max_next_prime) {
-                        $done_children = 1;
-                        last;
-                    }
-
-                    my ($p_next1, $p_next2, $child_prime_idx);
-                    if ($i + 2 < $prime_count) {
-                        $p_next1         = prime_at($i + 1);
-                        $p_next2         = prime_at($i + 2);
-                        $child_prime_idx = $i + 1;
-                    }
-                    elsif ($i + 1 < $prime_count) {
-                        $p_next1         = prime_at($i + 1);
-                        $p_next2         = next_prime($p_next1);
-                        $child_prime_idx = $i + 1;
-                    }
-                    else {
-                        $p_next1         = next_prime($p);
-                        $p_next2         = next_prime($p_next1);
-                        $child_prime_idx = -1;
-                    }
-
-                    my ($log_p, $log_ab_p) =
-                        ($i < $log_table_count)
-                      ? ($prime_log[$i], $abundancy_log[$i])
-                      : (log($p), log(1 + 1 / $p));
-
-                    if (!$visit_prime->($p, $log_p, $log_ab_p, $p_next1, $p_next2, $child_prime_idx, $i)) {
-                        $done_children = 1;
-                        last;
-                    }
-                }
-
-                $stream_from = $cached_prime_limit + 1 if !$done_children;
+                $process_child->($d, $m, $sigma, $lcm, $log_m, $log_abund, $p, log($p), log(1 + 1 / $p), $next_p1, $next_p2, $child_mask);
             }
 
-            # 2) Stream primes beyond $table_max in fixed chunks without growing RAM
-            if (!$done_children && $stream_from <= $max_next_prime) {
-                for (my $chunk_lo = $stream_from ; $chunk_lo <= $max_next_prime ; $chunk_lo += $prime_chunk) {
-                    my $chunk_hi = $chunk_lo + $prime_chunk - 1;
-                    $chunk_hi = $max_next_prime if $chunk_hi > $max_next_prime;
+            # b) Primes p > 13: congruence mask is unchanged, so child_viable is monotone in p
+            #    and the largest viable p is found with a single binary search.
+            my $from  = ($min_p > 14) ? $min_p : 14;
+            my $x_end = $from - 1;
 
-                    my $list = primes($chunk_lo, $chunk_hi);
-                    my $last = $#$list;
-
-                    for (my $k = 0 ; $k <= $last ; ++$k) {
-                        my $p = $list->[$k];
-                        last if $p > $max_next_prime;
-
-                        my $p_next1 = ($k + 1 <= $last) ? $list->[$k + 1] : next_prime($p);
-                        my $p_next2 = ($k + 2 <= $last) ? $list->[$k + 2] : next_prime($p_next1);
-
-                        if (!$visit_prime->($p, log($p), log(1 + 1 / $p), $p_next1, $p_next2, -1, -1)) {
-                            $done_children = 1;
-                            last;
-                        }
-                    }
-
-                    last if $done_children;
+            if ($from <= $max_p && child_viable($mask, $from, $log_abund, $log_m)) {
+                my ($lo, $hi) = ($from, $max_p);
+                while ($lo < $hi) {
+                    my $mid = ($lo + $hi + 1) >> 1;
+                    if   (child_viable($mask, $mid, $log_abund, $log_m)) { $lo = $mid }
+                    else                                                 { $hi = $mid - 1 }
                 }
+                $x_end = $lo;
             }
 
-            # ---- single primes q > max_next_prime: (q + 1) | (m - 1), q == -m^(-1) (mod L), q < abundancy bound ----
-            # Possible only when min_primes_rem == 1 (so a single prime can still reach threshold T).
-            if ($has_base_residue && $depth >= 2 && $min_primes_rem == 1) {
+            return if $from > $x_end;
 
-                Rmpz_set($first_cofactor, $base_residue);
+            # Machine-integer prefilter for dead children when m * p, L * (p + 1), ceil(A/m),
+            # and (at depth 0) next_p1 * next_p2 all fit in 60 bits.
+            my $max_p1_bits = length(sprintf('%b', $x_end + 1));
+            my ($use_native, $m_ui, $lcm_ui, $min_q_a_ui, $max_q_ui, $seen_bound_gen) = (0, 0, 0, 0, 0, -1);
 
-                # q > max_next_prime, q >= min_prime, q >= ceil(A / m)
-                Rmpz_set_ui($min_cofactor, $max_next_prime + 1);
-                Rmpz_set_ui($tmp1,         $min_prime);
-                Rmpz_set($min_cofactor, $tmp1)           if Rmpz_cmp($tmp1,           $min_cofactor) > 0;
-                Rmpz_set($min_cofactor, $min_q_by_lower) if Rmpz_cmp($min_q_by_lower, $min_cofactor) > 0;
+            if (   Rmpz_sizeinbase($m, 2) + $max_p1_bits <= 60
+                && Rmpz_sizeinbase($lcm,          2) + $max_p1_bits <= 60
+                && Rmpz_sizeinbase($min_q_from_a, 2) <= 60
+                && ($d > 0 || 2 * $max_p1_bits <= 60)) {
+                $use_native = 1;
+                $m_ui       = mpz_to_uv($m);
+                $lcm_ui     = mpz_to_uv($lcm);
+                $min_q_a_ui = mpz_to_uv($min_q_from_a);
+            }
 
-                if (Rmpz_cmp($first_cofactor, $min_cofactor) < 0) {
-                    Rmpz_sub($tmp1, $min_cofactor, $first_cofactor);
-                    Rmpz_cdiv_q($tmp1, $tmp1, $lcm);
-                    Rmpz_addmul($first_cofactor, $tmp1, $lcm);
+            my $is_root = ($d == 0) ? 1 : 0;
+
+            while ($from <= $x_end) {
+
+                my $to = $from + PRIME_CHUNK - 1;
+                $to = $x_end if $to > $x_end;
+
+                my $prime_chunk = primes($from, $to);
+                my $cnt         = scalar(@$prime_chunk);
+
+                if ($cnt) {
+
+                    my $after_chunk = next_prime($prime_chunk->[-1]);
+                    push @$prime_chunk, $after_chunk, next_prime($after_chunk);
+
+                    for my $k (0 .. $cnt - 1) {
+
+                        my $p   = $prime_chunk->[$k];
+                        my $pp1 = $p + 1;
+
+                        next if Rmpz_gcd_ui($NULL, $m, $pp1) != 1;
+
+                        my $log_p = log($p);
+                        last if $log_bound - $log_m - $log_p < -1e-12;
+
+                        my ($next_p1, $next_p2) = ($prime_chunk->[$k + 1], $prime_chunk->[$k + 2]);
+
+                        if ($use_native) {
+
+                            if ($seen_bound_gen != $bound_gen) {
+                                $seen_bound_gen = $bound_gen;
+                                Rmpz_fdiv_q($tmp4, $upper_bound, $m);
+                                if   (Rmpz_sizeinbase($tmp4, 2) <= 60) { $max_q_ui   = mpz_to_uv($tmp4) }
+                                else                                   { $use_native = 0 }
+                            }
+
+                            if ($use_native) {
+
+                                my $is_dead = do {
+                                    my $child_lcm_ui = lcm($lcm_ui, $pp1);
+                                    my $inv_ui       = invmod(($m_ui * $p) % $child_lcm_ui, $child_lcm_ui);
+                                    if (!defined($inv_ui)) { 1 }
+                                    else {
+                                        my $child_q_ui = $child_lcm_ui - $inv_ui;
+                                        if ($child_q_ui == 1) { 0 }
+                                        else {
+                                            my $lower_q_ui   = $is_root ? $next_p1 * $next_p2 : $next_p1;
+                                            my $ceil_a_mp_ui = divint($min_q_a_ui + $p - 1, $p);
+                                            $lower_q_ui = $ceil_a_mp_ui if $ceil_a_mp_ui > $lower_q_ui;
+                                            if ($child_q_ui < $lower_q_ui) {
+                                                $child_q_ui += divint($lower_q_ui - $child_q_ui + $child_lcm_ui - 1, $child_lcm_ui) * $child_lcm_ui;
+                                            }
+                                            ($child_q_ui > divint($max_q_ui, $p)) ? 1 : 0;
+                                        }
+                                    }
+                                };
+
+                                next if $is_dead;
+                            }
+                        }
+
+                        $process_child->($d, $m, $sigma, $lcm, $log_m, $log_abund, $p, $log_p, log(1 + 1 / $p), $next_p1, $next_p2, $mask);
+                    }
                 }
 
-                Rmpz_fdiv_q($max_cofactor, $upper_bound, $m);    # B may have been lowered
+                $from = $to + 1;
+            }
 
-                # (q + 1) divides even m - 1:  q <= m - 2
-                Rmpz_sub_ui($tmp1, $m, 2);
-                Rmpz_set($max_cofactor, $tmp1) if Rmpz_cmp($tmp1, $max_cofactor) < 0;
+            # ---- Single primes q > max_p -----------------------------------------
+            # Possible only when r_min = 1 and d >= 2 (so n = m * q has >= 3 prime factors).
+            if ($has_base_q && $d >= 2 && $min_rem_primes == 1) {
 
-                # If m is below threshold: sigma(m)*(q+1)*target_den > target_num*m*q
-                # <=> q < sigma(m)*target_den / (target_num*m - sigma(m)*target_den)
-                Rmpz_mul($tmp1, $sig, $target_den);
-                Rmpz_mul($tmp2, $m,   $target_num);
-                if (Rmpz_cmp($tmp2, $tmp1) > 0) {
-                    Rmpz_sub($tmp2, $tmp2, $tmp1);
-                    Rmpz_sub_ui($tmp1, $tmp1, 1);
-                    Rmpz_fdiv_q($tmp1, $tmp1, $tmp2);    # q <= floor((sigma*target_den - 1) / (target_num*m - sigma*target_den))
-                    Rmpz_set($max_cofactor, $tmp1) if Rmpz_cmp($tmp1, $max_cofactor) < 0;
+                # Scratch values were overwritten by recursive calls: recompute them
+                Rmpz_invert($tmp, $m, $lcm);
+                Rmpz_sub($first_q, $lcm, $tmp);
+                Rmpz_cdiv_q($min_q_from_a, $min_n, $m);
+
+                # q >= max(max_p + 1, min_p, ceil(A / m))
+                Rmpz_set_ui($lower_q, $max_p + 1);
+                Rmpz_set_ui($tmp,     $min_p);
+                Rmpz_set($lower_q, $tmp)          if Rmpz_cmp($tmp,          $lower_q) > 0;
+                Rmpz_set($lower_q, $min_q_from_a) if Rmpz_cmp($min_q_from_a, $lower_q) > 0;
+
+                if (Rmpz_cmp($first_q, $lower_q) < 0) {
+                    Rmpz_sub($tmp, $lower_q, $first_q);
+                    Rmpz_cdiv_q($tmp, $tmp, $lcm);
+                    Rmpz_addmul($first_q, $tmp, $lcm);
                 }
 
-                return if Rmpz_cmp($first_cofactor, $max_cofactor) > 0;
+                Rmpz_fdiv_q($child_max_q, $upper_bound, $m);    # B may have been lowered
 
-                Rmpz_sub_ui($m_minus_1, $m, 1);          # m - 1
+                # Lucas-Carmichael condition: (q + 1) | (m * q + 1) = m*(q + 1) - (m - 1) => (q + 1) | (m - 1).
+                # Since q > max_p >= 3 and m is odd, q + 1 is an even divisor of even m - 1,
+                # so q + 1 <= m - 1, i.e., q <= m - 2.
+                Rmpz_sub_ui($tmp, $m, 2);
+                Rmpz_set($child_max_q, $tmp) if Rmpz_cmp($tmp, $child_max_q) < 0;
 
-                Rmpz_sub($tmp1, $max_cofactor, $first_cofactor);
-                Rmpz_fdiv_q($tmp1, $tmp1, $lcm);         # number of steps - 1
+                # Abundancy bound for n = m * q:
+                #   sigma(m) * (q + 1) / (m * q) > Tn / Td
+                #   <=> sigma(m) * Td * (q + 1) > Tn * m * q
+                #   <=> q * (Tn * m - sigma(m) * Td) < sigma(m) * Td
+                # When Tn * m > sigma(m) * Td, q <= floor((sigma(m) * Td - 1) / (Tn * m - sigma(m) * Td)).
+                Rmpz_mul($tmp,  $sigma, $THRESH_DEN);
+                Rmpz_mul($tmp2, $m,     $THRESH_NUM);
+                if (Rmpz_cmp($tmp2, $tmp) > 0) {
+                    Rmpz_sub($tmp2, $tmp2, $tmp);
+                    Rmpz_sub_ui($tmp, $tmp, 1);
+                    Rmpz_fdiv_q($tmp, $tmp, $tmp2);
+                    Rmpz_set($child_max_q, $tmp) if Rmpz_cmp($tmp, $child_max_q) < 0;
+                }
 
-                # Many steps: iterate over divisors d = q + 1 of m - 1 instead
-                if (Rmpz_fits_ulong_p($tmp1) && Rmpz_get_ui($tmp1) >= $step_div) {
+                return if Rmpz_cmp($first_q, $child_max_q) > 0;
 
-                    Rmpz_add_ui($tmp1, $max_cofactor, 1);    # d <= max_cofactor + 1
-                    my $bounds_fit_ulong = Rmpz_fits_ulong_p($tmp1) && Rmpz_fits_ulong_p($lcm);
+                Rmpz_sub_ui($m_minus_1, $m, 1);    # m - 1
 
-                    if ($bounds_fit_ulong) {
-                        my $max_divisor   = Rmpz_get_ui($tmp1);
-                        my $f_ui          = Rmpz_get_ui($first_cofactor);
-                        my $lcm_ui        = Rmpz_get_ui($lcm);
-                        my $min_divisor   = $f_ui + 1;
+                Rmpz_sub($tmp, $child_max_q, $first_q);
+                Rmpz_fdiv_q($tmp, $tmp, $lcm);     # number of arithmetic progression steps - 1
+
+                # Many progression steps: iterate over even divisors d = q + 1 of m - 1 instead
+                if (STEP_DIV > 0 && Rmpz_fits_ulong_p($tmp) && Rmpz_get_ui($tmp) >= STEP_DIV) {
+
+                    Rmpz_add_ui($tmp, $child_max_q, 1);    # d <= child_max_q + 1
+                    my $fits_ui = Rmpz_fits_ulong_p($tmp) && Rmpz_fits_ulong_p($lcm);
+
+                    if ($fits_ui) {
+                        my $max_div       = Rmpz_get_ui($tmp);
+                        my $first_div     = Rmpz_get_ui($first_q) + 1;
+                        my $lcm_step_ui   = Rmpz_get_ui($lcm);
                         my $m_minus_1_val = Rmpz_fits_ulong_p($m_minus_1) ? Rmpz_get_ui($m_minus_1) : Rmpz_get_str($m_minus_1, 10);
 
-                        foreach my $divisor (divisors($m_minus_1_val, $max_divisor)) {
-                            next if $divisor < $min_divisor;
-                            next if $divisor & 1;
-                            next if ($divisor - $min_divisor) % $lcm_ui != 0;
-                            my $q_val = $divisor - 1;
-                            next if !is_prime($q_val);
-                            Rmpz_mul_ui($cand_n,     $m,   $q_val);
-                            Rmpz_mul_ui($cand_sigma, $sig, $q_val + 1);
-                            if (above_threshold($cand_n, $cand_sigma)) {
-                                record_candidate($cand_n, $cand_sigma);
+                        foreach my $div (divisors($m_minus_1_val, $max_div)) {
+                            next if $div < $first_div;
+                            next if $div & 1;
+                            next if ($div - $first_div) % $lcm_step_ui != 0;
+                            my $q_ui = $div - 1;
+                            next if !is_prime($q_ui);
+                            Rmpz_mul_ui($cand_n,     $m,     $q_ui);
+                            Rmpz_mul_ui($cand_sigma, $sigma, $q_ui + 1);
+                            if (exceeds_threshold($cand_n, $cand_sigma)) {
+                                record_solution($cand_n, $cand_sigma);
                                 last;
                             }
                         }
                     }
                     else {
-                        my $max_divisor   = Rmpz_get_str($tmp1, 10);
+                        my $max_div       = Rmpz_get_str($tmp, 10);
                         my $m_minus_1_val = Rmpz_fits_ulong_p($m_minus_1) ? Rmpz_get_ui($m_minus_1) : Rmpz_get_str($m_minus_1, 10);
 
-                        foreach my $divisor (divisors($m_minus_1_val, $max_divisor)) {
-                            if (!ref($divisor) && $divisor - 1 <= $ULONG_MAX) {
-                                Rmpz_set_ui($cofactor, $divisor - 1);
+                        foreach my $div (divisors($m_minus_1_val, $max_div)) {
+                            next if $div < 4;
+                            if (!ref($div) && length($div) <= 20 && $div < $ULONG_MAX) {
+                                Rmpz_set_ui($cur_q, $div - 1);
                             }
                             else {
-                                Rmpz_set_str($cofactor, "$divisor", 10);
-                                Rmpz_sub_ui($cofactor, $cofactor, 1);
+                                Rmpz_set_str($cur_q, "$div", 10);
+                                Rmpz_sub_ui($cur_q, $cur_q, 1);
                             }
-                            next if Rmpz_cmp($cofactor, $first_cofactor) < 0;
-                            last if Rmpz_cmp($cofactor, $max_cofactor) > 0;
-                            Rmpz_sub($tmp1, $cofactor, $first_cofactor);
-                            next if !Rmpz_divisible_p($tmp1, $lcm);
-                            next if !z_is_prime($cofactor);
-                            Rmpz_mul($cand_n, $m, $cofactor);
-                            Rmpz_add_ui($tmp3, $cofactor, 1);
-                            Rmpz_mul($cand_sigma, $sig, $tmp3);
+                            next if Rmpz_cmp($cur_q, $first_q) < 0;
+                            last if Rmpz_cmp($cur_q, $child_max_q) > 0;
+                            Rmpz_sub($tmp, $cur_q, $first_q);
+                            next if !Rmpz_divisible_p($tmp, $lcm);
+                            next if !z_is_prime($cur_q);
+                            Rmpz_mul($cand_n, $m, $cur_q);
+                            Rmpz_add_ui($tmp3, $cur_q, 1);
+                            Rmpz_mul($cand_sigma, $sigma, $tmp3);
 
-                            if (above_threshold($cand_n, $cand_sigma)) {
-                                record_candidate($cand_n, $cand_sigma);
+                            if (exceeds_threshold($cand_n, $cand_sigma)) {
+                                record_solution($cand_n, $cand_sigma);
                                 last;
                             }
                         }
                     }
                 }
 
-                # Few steps: walk arithmetic progression in native integers when max_cofactor < ULONG_MAX and lcm fit
-                elsif (Rmpz_fits_ulong_p($max_cofactor) && Rmpz_fits_ulong_p($lcm) && Rmpz_get_ui($max_cofactor) < $ULONG_MAX) {
-                    my ($q_val, $q_max_val, $lcm_val) = (Rmpz_get_ui($first_cofactor), Rmpz_get_ui($max_cofactor), Rmpz_get_ui($lcm));
-                    if (Rmpz_fits_ulong_p($m_minus_1)) {
-                        my $m_minus_1_ui = Rmpz_get_ui($m_minus_1);
-                        while ($q_val <= $q_max_val) {
-                            if ($m_minus_1_ui % ($q_val + 1) == 0 && is_prime($q_val)) {
-                                Rmpz_mul_ui($cand_n,     $m,   $q_val);
-                                Rmpz_mul_ui($cand_sigma, $sig, $q_val + 1);
-                                if (above_threshold($cand_n, $cand_sigma)) {
-                                    record_candidate($cand_n, $cand_sigma);
-                                    last;
+                # Few steps: walk arithmetic progression q = first_q + t * L directly
+                else {
+                    Rmpz_add_ui($tmp, $child_max_q, 1);
+                    if (Rmpz_fits_ulong_p($tmp) && Rmpz_fits_ulong_p($lcm)) {
+                        my ($q_ui, $max_q_ui, $step_ui) = (Rmpz_get_ui($first_q), Rmpz_get_ui($child_max_q), Rmpz_get_ui($lcm));
+                        if (Rmpz_fits_ulong_p($m_minus_1)) {
+                            my $m_minus_1_ui = Rmpz_get_ui($m_minus_1);
+                            for (; $q_ui <= $max_q_ui ; $q_ui += $step_ui) {
+                                if ($m_minus_1_ui % ($q_ui + 1) == 0 && is_prime($q_ui)) {
+                                    Rmpz_mul_ui($cand_n,     $m,     $q_ui);
+                                    Rmpz_mul_ui($cand_sigma, $sigma, $q_ui + 1);
+                                    if (exceeds_threshold($cand_n, $cand_sigma)) {
+                                        record_solution($cand_n, $cand_sigma);
+                                        last;
+                                    }
                                 }
                             }
-                            last if $q_max_val - $q_val < $lcm_val;
-                            $q_val += $lcm_val;
+                        }
+                        else {
+                            for (; $q_ui <= $max_q_ui ; $q_ui += $step_ui) {
+                                if (Rmpz_divisible_ui_p($m_minus_1, $q_ui + 1) && is_prime($q_ui)) {
+                                    Rmpz_mul_ui($cand_n,     $m,     $q_ui);
+                                    Rmpz_mul_ui($cand_sigma, $sigma, $q_ui + 1);
+                                    if (exceeds_threshold($cand_n, $cand_sigma)) {
+                                        record_solution($cand_n, $cand_sigma);
+                                        last;
+                                    }
+                                }
+                            }
                         }
                     }
                     else {
-                        while ($q_val <= $q_max_val) {
-                            if (Rmpz_divisible_ui_p($m_minus_1, $q_val + 1) && is_prime($q_val)) {
-                                Rmpz_mul_ui($cand_n,     $m,   $q_val);
-                                Rmpz_mul_ui($cand_sigma, $sig, $q_val + 1);
-                                if (above_threshold($cand_n, $cand_sigma)) {
-                                    record_candidate($cand_n, $cand_sigma);
+                        Rmpz_set($cur_q, $first_q);
+                        while (Rmpz_cmp($cur_q, $child_max_q) <= 0) {
+                            Rmpz_add_ui($tmp3, $cur_q, 1);
+                            if (Rmpz_divisible_p($m_minus_1, $tmp3) && z_is_prime($cur_q)) {
+                                Rmpz_mul($cand_n, $m, $cur_q);
+                                Rmpz_mul($cand_sigma, $sigma, $tmp3);
+                                if (exceeds_threshold($cand_n, $cand_sigma)) {
+                                    record_solution($cand_n, $cand_sigma);
                                     last;
                                 }
                             }
-                            last if $q_max_val - $q_val < $lcm_val;
-                            $q_val += $lcm_val;
+                            Rmpz_add($cur_q, $cur_q, $lcm);
                         }
-                    }
-                }
-                else {
-                    Rmpz_set($cofactor, $first_cofactor);
-                    while (Rmpz_cmp($cofactor, $max_cofactor) <= 0) {
-                        Rmpz_add_ui($tmp3, $cofactor, 1);
-                        if (Rmpz_divisible_p($m_minus_1, $tmp3) && z_is_prime($cofactor)) {
-                            Rmpz_mul($cand_n,     $m,   $cofactor);
-                            Rmpz_mul($cand_sigma, $sig, $tmp3);
-                            if (above_threshold($cand_n, $cand_sigma)) {
-                                record_candidate($cand_n, $cand_sigma);
-                                last;
-                            }
-                        }
-                        Rmpz_add($cofactor, $cofactor, $lcm);
                     }
                 }
             }
@@ -865,86 +836,82 @@ sub make_abundant_lucas_carmichael_solver {
             return;
         };
 
-        $search->(0, 3, 0, 0.0, 0.0, 0);
+        $search->(0, 3, 0.0, 0.0, 0);
+
         undef $search;
+        undef $process_child;
         return;
     }
 
-    # ---- returned solver closure ----------------------------------------------
+    # Find the smallest Lucas-Carmichael number n in [min_str, upper_limit_str] with
+    # sigma(n)/n > thresh_num_str / thresh_den_str, returning [$n, $sigma] or undef.
+    my sub find_next_record ($thresh_num_str, $thresh_den_str, $min_str, $upper_limit_str) {
 
-    return sub ($thresh_num, $thresh_den, $start_str, $max_str) {
+        set_threshold($thresh_num_str, $thresh_den_str);
 
-        Rmpz_set_str($target_num, "$thresh_num", 10);
-        Rmpz_set_str($target_den, "$thresh_den", 10);
-        $log_target = mpz_log($target_num) - mpz_log($target_den);
+        my $min_n       = Rmpz_init_set_str($min_str,         10);
+        my $upper_limit = Rmpz_init_set_str($upper_limit_str, 10);
 
-        my $lower_bound = Rmpz_init_set_str("$start_str", 10);
-        my $max_bound   = Rmpz_init_set_str("$max_str",   10);
-
-        # First interval: [A, 2*A] (at least 2^16)
+        # First interval: [min_n, 2 * min_n] (at least 2^16)
         my $interval_upper = Rmpz_init();
-        Rmpz_mul_2exp($interval_upper, $lower_bound, 1);
-        Rmpz_set_ui($interval_upper, 1 << 16) if Rmpz_cmp_ui($interval_upper, 1 << 16) < 0;
-        Rmpz_set($interval_upper, $max_bound) if Rmpz_cmp($interval_upper, $max_bound) > 0;
+        Rmpz_mul_2exp($interval_upper, $min_n, 1);
+        Rmpz_set_ui($interval_upper, 1 << 16)   if Rmpz_cmp_ui($interval_upper, 1 << 16) < 0;
+        Rmpz_set($interval_upper, $upper_limit) if Rmpz_cmp($interval_upper, $upper_limit) > 0;
 
         while (1) {
-
             set_bound($interval_upper);
-            $has_best = 0;
+            $found_best = 0;
+            search_range($min_n);
 
-            search_root($lower_bound);
+            return [Rmpz_init_set($best_n), Rmpz_init_set($best_sigma)] if $found_best;
+            return undef                                                if Rmpz_cmp($interval_upper, $upper_limit) >= 0;
 
-            if ($has_best) {
-                return [Rmpz_init_set($best_n), Rmpz_init_set($best_sigma)];
-            }
-
-            return undef if Rmpz_cmp($interval_upper, $max_bound) >= 0;
-
-            # Intervals do not overlap: next starts above previous bound
-            Rmpz_add_ui($lower_bound, $interval_upper, 1);
+            # Advance to next disjoint interval: (interval_upper, 2 * interval_upper]
+            Rmpz_add_ui($min_n, $interval_upper, 1);
             Rmpz_mul_2exp($interval_upper, $interval_upper, 1);
-            Rmpz_set($interval_upper, $max_bound) if Rmpz_cmp($interval_upper, $max_bound) > 0;
+            Rmpz_set($interval_upper, $upper_limit) if Rmpz_cmp($interval_upper, $upper_limit) > 0;
         }
-    };
-}
+    }
 
-# Reduce sigma(n)/n to lowest terms and compute decimal approximation
-sub reduce_abundancy ($n, $sig) {
-    my $gcd_val = Rmpz_init();
-    Rmpz_gcd($gcd_val, $n, $sig);
-    my ($num, $den) = (Rmpz_init(), Rmpz_init());
-    Rmpz_divexact($num, $sig, $gcd_val);
-    Rmpz_divexact($den, $n,   $gcd_val);
-    my ($num_d, $num_e) = Rmpz_get_d_2exp($num);
-    my ($den_d, $den_e) = Rmpz_get_d_2exp($den);
-    my $ratio = ($num_d / $den_d) * (2.0 ** ($num_e - $den_e));
-    return ($num, $den, sprintf('%.8f', $ratio));
-}
+    my sub reduce_abundancy ($n, $sigma) {
+        my $g = Rmpz_init();
+        Rmpz_gcd($g, $n, $sigma);
+        my ($num, $den) = (Rmpz_init(), Rmpz_init());
+        Rmpz_divexact($num, $sigma, $g);
+        Rmpz_divexact($den, $n,     $g);
+        my ($num_d, $num_e) = Rmpz_get_d_2exp($num);
+        my ($den_d, $den_e) = Rmpz_get_d_2exp($den);
+        my $ratio = ($num_d / $den_d) * (2.0 ** ($num_e - $den_e));
+        return ($num, $den, sprintf('%.8f', $ratio));
+    }
 
-# Generate Lucas-Carmichael abundancy records up to $max_limit
-sub find_abundant_lucas_carmichael_records ($max_limit) {
+    # -----------------------------------------------------------------------
+    # Generate all Lucas-Carmichael numbers with record abundancy index up to $max_limit
+    # -----------------------------------------------------------------------
 
-    my $find = make_abundant_lucas_carmichael_solver();
+    my ($thresh_num, $thresh_den) = ('1', '1');
+    my $min_n_str = '1';
 
-    # Every term is the least Lucas-Carmichael number whose abundancy index exceeds the previous one
-    my $thresh_num = '1';
-    my $thresh_den = '1';
-    my $from       = '1';
+    while (1) {
+        my $res = find_next_record($thresh_num, $thresh_den, $min_n_str, $max_limit) or last;
+        my ($n, $sigma) = @$res;
 
-    for (my $i = 1 ; ; ++$i) {
-        my $res = $find->($thresh_num, $thresh_den, $from, $max_limit) or last;
-        my ($n, $sig) = @$res;
-
-        my ($num, $den, $approx) = reduce_abundancy($n, $sig);
         my $n_str = Rmpz_get_str($n, 10);
-        say "a($i) = $n_str   (sigma/n = $approx)";
+        my ($num, $den, $approx) = reduce_abundancy($n, $sigma);
+        $callback->($n_str, $approx);
 
         ($thresh_num, $thresh_den) = (Rmpz_get_str($num, 10), Rmpz_get_str($den, 10));
 
-        my $next = Rmpz_init();
-        Rmpz_add_ui($next, $n, 1);
-        $from = Rmpz_get_str($next, 10);
+        Rmpz_add_ui($n, $n, 1);
+        $min_n_str = Rmpz_get_str($n, 10);
     }
 }
 
-find_abundant_lucas_carmichael_records($ARGV[0] // powint(2, 256));
+my $i = 1;
+lucas_carmichael_abundancy_records(
+    $ARGV[0] // powint(2, 256),
+    sub ($n, $abundancy) {
+        say "a($i) = $n  (sigma/n = $abundancy)";
+        ++$i;
+    }
+);
