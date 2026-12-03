@@ -1250,6 +1250,7 @@ A nice collection of day-to-day Perl scripts.
     * [Stern brocot sequence](./Math/stern_brocot_sequence.pl)
     * [Strong fermat pseudoprimes in range](./Math/strong_fermat_pseudoprimes_in_range.pl)
     * [Strong fermat pseudoprimes in range mpz](./Math/strong_fermat_pseudoprimes_in_range_mpz.pl)
+    * [Strong fermat psp base n smallest](./Math/strong_fermat_psp_base_n_smallest.pl)
     * [Strong psp base2 with k factors smallest](./Math/strong_psp_base2_with_k_factors_smallest.pl)
     * [Strong psp base2 with k factors smallest fast](./Math/strong_psp_base2_with_k_factors_smallest_fast.pl)
     * [Strong psp in range mpz fast](./Math/strong_psp_in_range_mpz_fast.pl)
