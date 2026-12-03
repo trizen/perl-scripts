@@ -1252,6 +1252,7 @@ A nice collection of day-to-day Perl scripts.
     * [Strong psp base2 with k factors smallest](./Math/strong_psp_base2_with_k_factors_smallest.pl)
     * [Strong psp base2 with k factors smallest fast](./Math/strong_psp_base2_with_k_factors_smallest_fast.pl)
     * [Strong psp in range mpz fast](./Math/strong_psp_in_range_mpz_fast.pl)
+    * [Strong psp in range multiple bases mpz fast](./Math/strong_psp_in_range_multiple_bases_mpz_fast.pl)
     * [Sub-unit squares](./Math/sub-unit_squares.pl)
     * [Sum factorial](./Math/sum_factorial.pl)
     * [Sum of an even number of positive squares](./Math/sum_of_an_even_number_of_positive_squares.pl)
