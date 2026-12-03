@@ -884,6 +884,7 @@ A nice collection of day-to-day Perl scripts.
     * [Harmonic numbers from powers mpz](./Math/harmonic_numbers_from_powers_mpz.pl)
     * [Harmonic prime powers](./Math/harmonic_prime_powers.pl)
     * [Hybrid prime factorization](./Math/hybrid_prime_factorization.pl)
+    * [Imprimitive carmichael numbers in range mpz](./Math/imprimitive_carmichael_numbers_in_range_mpz.pl)
     * [Imprimitive carmichael with n factors smallest](./Math/imprimitive_carmichael_with_n_factors_smallest.pl)
     * [Infinitary divisors](./Math/infinitary_divisors.pl)
     * [Inverse of bernoulli numbers](./Math/inverse_of_bernoulli_numbers.pl)
