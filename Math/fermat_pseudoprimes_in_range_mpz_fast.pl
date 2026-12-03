@@ -252,8 +252,9 @@ sub generate_fermat_pseudoprimes ($lo_in, $hi_in, $k_in, $base_in = 2, %opt) {
         if (Rmpz_cmp($tmp2, $tail_hi) > 0) {
             return if Rmpz_divisible_p($base_z, $tail_res);
             return if $m_nontrivial && Rmpz_divisible_p($mbase, $tail_res);
+            return if !is_prime_mpz($tail_res);
             Rmpz_powm($rem_z, $base_z, $tail_m_minus_1, $tail_res);
-            if (Rmpz_cmp_ui($rem_z, 1) == 0 && is_prime_mpz($tail_res)) {
+            if (Rmpz_cmp_ui($rem_z, 1) == 0) {
                 ++$terminal_hits;
                 Rmpz_mul($cand_n, $m2, $tail_res);
                 push @results, Rmpz_init_set($cand_n);
@@ -300,9 +301,10 @@ sub generate_fermat_pseudoprimes ($lo_in, $hi_in, $k_in, $base_in = 2, %opt) {
             my $hn = Rmpz_get_ui($tail_hi);
             my $sn = Rmpz_get_ui($step);
             for (; $tn <= $hn ; $tn += $sn) {
+                next if !is_prime($tn);
                 next if $base_fits ? ($base_ui % $tn == 0) : Rmpz_divisible_ui_p($base_z, $tn);
                 next if $m_nontrivial && ($mbase_fits ? ($mbase_ui % $tn == 0) : Rmpz_divisible_ui_p($mbase, $tn));
-                if (powmod($base_fits ? $base_ui : Rmpz_fdiv_ui($base_z, $tn), $m2m1_ui, $tn) == 1 && is_prime($tn)) {
+                if (powmod($base_fits ? $base_ui : Rmpz_fdiv_ui($base_z, $tn), $m2m1_ui, $tn) == 1) {
                     ++$terminal_hits;
                     Rmpz_mul_ui($cand_n, $m2, $tn);
                     push @results, Rmpz_init_set($cand_n);
@@ -313,9 +315,9 @@ sub generate_fermat_pseudoprimes ($lo_in, $hi_in, $k_in, $base_in = 2, %opt) {
 
         # Arbitrary-precision GMP progression walk
         while (Rmpz_cmp($tail_res, $tail_hi) <= 0) {
-            if (!Rmpz_divisible_p($base_z, $tail_res) && !($m_nontrivial && Rmpz_divisible_p($mbase, $tail_res))) {
+            if (is_prime_mpz($tail_res) && !Rmpz_divisible_p($base_z, $tail_res) && !($m_nontrivial && Rmpz_divisible_p($mbase, $tail_res))) {
                 Rmpz_powm($rem_z, $base_z, $tail_m_minus_1, $tail_res);
-                if (Rmpz_cmp_ui($rem_z, 1) == 0 && is_prime_mpz($tail_res)) {
+                if (Rmpz_cmp_ui($rem_z, 1) == 0) {
                     ++$terminal_hits;
                     Rmpz_mul($cand_n, $m2, $tail_res);
                     push @results, Rmpz_init_set($cand_n);
