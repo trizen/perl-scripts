@@ -5,7 +5,7 @@
 # Find the smallest strong pseudoprime to a base b >= 2 with exactly k >= 1
 # distinct prime factors.
 #
-# Assumes 32-bit Perl and 32-bit GMP.
+# Supports 32-bit Perl and 32-bit GMP without precalculating prime tables.
 #
 # Usage:
 #   perl strong_psp_smallest.pl [options] base k
@@ -52,6 +52,8 @@ use Math::GMPz             qw(:mpz);
 use Math::Prime::Util      qw(:all);
 use Math::Prime::Util::GMP ();
 
+use constant UV_MAX_32 => 4294967295;
+
 sub _to_mpz ($x, $name) {
     return Rmpz_init_set($x)         if ref($x) eq 'Math::GMPz';
     die "$name must be an integer\n" if !defined($x) || "$x" !~ /\A[+-]?\d+\z/;
@@ -91,12 +93,11 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
     my $A_cur = Rmpz_init_set_ui(9);    # lower bound of the current search window
     my $B     = Rmpz_init();            # live upper bound (tightened to $best - 1 on hit)
 
-    # Odd primes p (with p !| b) and orders z_p = ord_p(b) grouped by class t = v_2(z_p).
-    #   %CP   t -> [primes]
-    #   %CZ   t -> [z_p as Math::GMPz]
-    # @WIEF holds [$p, $emax, $Z_mpz, $t] for Wieferich primes to base b.
-    my (%CP, %CZ, @WIEF);
-    my $have = 2;    # all primes <= $have have been examined
+    # @WIEF holds [$p, $emax, $Z_mpz, $t] for Wieferich primes to base b found so far.
+    # $p is a native UV if <= UV_MAX_32, or a Math::GMPz object otherwise.
+    my @WIEF;
+    my $wief_have   = 2;        # all primes <= $wief_have have been checked for Wieferich property
+    my $wief_have_z = undef;    # Math::GMPz cursor once $wief_have exceeds UV_MAX_32
 
     # Active class parameters: v_2(ord_p(b)) = t is tested as
     # b^(d_p * 2^ce) == cr (mod p), where d_p is the odd part of p-1.
@@ -132,7 +133,7 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
         return is_prime(Rmpz_fits_ulong_p($z) ? Rmpz_get_ui($z) : Rmpz_get_str($z, 10));
     }
 
-    # v_2(ord_p(b)) == t for a native odd prime p (< 2^32)
+    # v_2(ord_p(b)) == t for a native odd prime p (<= UV_MAX_32)
     my sub class_ok_uv ($p) {
         my $tv = valuation($p - 1, 2);
         return 0 if $tv <= $ce;
@@ -160,8 +161,8 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
         return Rmpz_cmp($C2, $z) == 0;
     }
 
-    # Largest e >= 1 with b^z == 1 (mod p^e), where z = ord_p(b).
-    my sub wieferich_exp ($p, $z) {
+    # Largest e >= 1 with b^z == 1 (mod p^e), where z = ord_p(b) (native UV p).
+    my sub wieferich_exp_uv ($p, $z) {
         Rmpz_set_ui($PE, $p);
         my $e = 1;
 
@@ -173,45 +174,84 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
         }
     }
 
-    # Examine the primes in ($have, $limit] (k >= 2): orders, classes and Wieferich primes.
-    my sub extend_primes ($limit) {
-        return if $limit <= $have;
+    # Largest e >= 1 with b^z == 1 (mod p^e), where z = ord_p(b) (mpz prime p).
+    my sub wieferich_exp_z ($p_z, $z_mpz) {
+        Rmpz_set($PE, $p_z);
+        my $e = 1;
 
-        foreach my $p (@{primes($have + 1, $limit)}) {
-            my $bp = Rmpz_fdiv_ui($BASE, $p);
-            next if $bp == 0;    # p divides b, so gcd(n, b) != 1
-
-            my $zi    = znorder($bp, $p);
-            my $t     = valuation($zi, 2);
-            my $Z_mpz = Rmpz_init_set_ui($zi);
-
-            push @{$CP{$t}}, $p;
-            push @{$CZ{$t}}, $Z_mpz;
-
-            my $e = wieferich_exp($p, $zi);
-            push @WIEF, [$p, $e, $Z_mpz, $t] if $e > 1;
+        while (1) {
+            Rmpz_mul($PE, $PE, $p_z);
+            Rmpz_powm($R, $BASE, $z_mpz, $PE);
+            return $e if Rmpz_cmp_ui($R, 1) != 0;
+            ++$e;
         }
-
-        $have = $limit;
     }
 
-    # Largest prime that can appear in a non-terminal position, given prefix[j] = the
-    # smallest possible value of m after j primes; extends the prime tables up to it.
-    my sub sieve_for ($prefix, $c) {
-        return 2 if $c < 2;
+    # Scan primes on demand up to $limit_z (using next_prime) for Wieferich primes to base b.
+    # Only actual Wieferich primes (e >= 2) are stored in @WIEF; memory stays O(1).
+    my sub extend_wieferich ($limit_z) {
+        my $limit_uv = Rmpz_fits_ulong_p($limit_z) ? Rmpz_get_ui($limit_z) : undef;
 
-        my $limit = Rmpz_init_set_ui(3);
-        for my $depth (0 .. $c - 2) {
-            Rmpz_fdiv_q($T, $B, $prefix->[$depth]);
-            Rmpz_root($T, $T, $c - $depth);
-            Rmpz_set($limit, $T) if Rmpz_cmp($T, $limit) > 0;
+        if (!defined $wief_have_z) {
+            return if defined($limit_uv) && $limit_uv <= $wief_have;
+
+            while (1) {
+                my $np = next_prime($wief_have);
+                if (!ref($np) && $np <= UV_MAX_32) {
+                    last if defined($limit_uv) && $np > $limit_uv;
+                    $wief_have = $np;
+
+                    my $bp = Rmpz_fdiv_ui($BASE, $np);
+                    next if $bp == 0;
+
+                    my $is_wief = 0;
+                    if ($np <= 65535) {
+                        $is_wief = (powmod($bp, $np - 1, $np * $np) == 1) ? 1 : 0;
+                    }
+                    else {
+                        Rmpz_ui_pow_ui($PE, $np, 2);
+                        Rmpz_powm_ui($R, $BASE, $np - 1, $PE);
+                        $is_wief = (Rmpz_cmp_ui($R, 1) == 0) ? 1 : 0;
+                    }
+
+                    if ($is_wief) {
+                        my $zi    = znorder($bp, $np);
+                        my $t     = valuation($zi, 2);
+                        my $Z_mpz = Rmpz_init_set_ui($zi);
+                        my $e     = wieferich_exp_uv($np, $zi);
+                        push @WIEF, [$np, $e, $Z_mpz, $t] if $e > 1;
+                    }
+                }
+                else {
+                    last if defined($limit_uv);
+                    $wief_have_z = Rmpz_init_set_str("$np", 10);
+                    goto CHECK_WIEF_GMP;
+                }
+            }
+            return;
         }
 
-        die "Search limit exceeded\n" if !Rmpz_fits_ulong_p($limit);
+        while (1) {
+            Rmpz_set_str($X1, Math::Prime::Util::GMP::next_prime(Rmpz_get_str($wief_have_z, 10)), 10);
+            last if Rmpz_cmp($X1, $limit_z) > 0;
+            Rmpz_set($wief_have_z, $X1);
 
-        my $s = Rmpz_get_ui($limit);
-        extend_primes($s);
-        return $s;
+          CHECK_WIEF_GMP:
+            last if Rmpz_cmp($wief_have_z, $limit_z) > 0;
+            Rmpz_fdiv_r($R, $BASE, $wief_have_z);
+            next if Rmpz_sgn($R) == 0;
+
+            Rmpz_mul($PE, $wief_have_z, $wief_have_z);
+            Rmpz_sub_ui($T, $wief_have_z, 1);
+            Rmpz_powm($R, $BASE, $T, $PE);
+            if (Rmpz_cmp_ui($R, 1) == 0) {
+                my $zs    = Math::Prime::Util::GMP::znorder(Rmpz_get_str($BASE, 10), Rmpz_get_str($wief_have_z, 10));
+                my $Z_mpz = Rmpz_init_set_str("$zs", 10);
+                my $t     = Rmpz_scan1($Z_mpz, 0);
+                my $e     = wieferich_exp_z($wief_have_z, $Z_mpz);
+                push @WIEF, [Rmpz_init_set($wief_have_z), $e, $Z_mpz, $t] if $e > 1;
+            }
+        }
     }
 
     # ---- terminal prime ---------------------------------------------------------
@@ -231,7 +271,7 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
 
         Rmpz_sub($X2, $hi, $start);
         Rmpz_fdiv_q($X2, $X2, $step);    # number of steps - 1
-        my $steps = Rmpz_fits_ulong_p($X2) ? Rmpz_get_ui($X2) + 1 : 4294967295;
+        my $steps = Rmpz_fits_ulong_p($X2) ? Rmpz_get_ui($X2) + 1 : UV_MAX_32;
 
         Rmpz_sub_ui($X1, $mult, 1);      # D = mult - 1
 
@@ -360,34 +400,115 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
             return;
         }
 
-        # c >= 2: prefix[j] = mbase * (product of the j smallest allowed primes OF THE CLASS)
-        my @prefix = (Rmpz_init_set($mbase));
-        {
-            my $cl  = $CP{$t} // [];
-            my $cz  = $CZ{$t} // [];
-            my $idx = 0;
-            for my $j (1 .. $c) {
-                my $p0;
-                while ($idx < @$cl) {
-                    my $cand  = $cl->[$idx];
-                    my $z_mpz = $cz->[$idx];
-                    ++$idx;
-                    Rmpz_add_ui($X1, $z_mpz, 1);
-                    Rmpz_mul_ui($X1, $X1, $cand);
-                    next if Rmpz_cmp($X1, $B) > 0;
-                    next if Rmpz_divisible_ui_p($mbase, $cand) || Rmpz_divisible_ui_p($L0, $cand);
-                    $p0 = $cand;
-                    last;
+        # c >= 2: generate primes of class $t strictly on demand via next_prime.
+        # @P stores valid primes (native UV if <= UV_MAX_32, else Math::GMPz) and @Z their orders.
+        my (@P, @Z);
+        my $cur_p         = 2;
+        my $cur_p_z       = undef;
+        my $next_z        = Rmpz_init();
+        my $exhausted     = 0;
+        my $max_p_allowed = undef;
+
+        my sub ensure_prime ($idx, $cap_uv = undef, $cap_z = undef) {
+            return 1 if $idx <= $#P;
+            return 0 if $exhausted;
+
+            while ($#P < $idx) {
+                if (!defined $cur_p_z) {
+                    my $np = next_prime($cur_p);
+                    if (!ref($np) && $np <= UV_MAX_32) {
+                        return 0 if defined($cap_uv) && $np > $cap_uv;
+                        if (defined $cap_z) {
+                            Rmpz_set_ui($X1, $np);
+                            if (Rmpz_cmp($X1, $cap_z) > 0) {
+                                $exhausted = 1 if defined($max_p_allowed) && $cap_z == $max_p_allowed;
+                                return 0;
+                            }
+                        }
+                        $cur_p = $np;
+
+                        next if !class_ok_uv($cur_p);
+                        next
+                          if $m_nontrivial
+                          && (Rmpz_divisible_ui_p($mbase, $cur_p) || Rmpz_divisible_ui_p($L0, $cur_p));
+
+                        my $bp    = Rmpz_fdiv_ui($BASE, $cur_p);
+                        my $zi    = znorder($bp, $cur_p);
+                        my $Z_mpz = Rmpz_init_set_ui($zi);
+
+                        # n/p == 1 (mod z_p) and n/p > 1, so n >= p*(z_p + 1)
+                        Rmpz_add_ui($X1, $Z_mpz, 1);
+                        Rmpz_mul_ui($X1, $X1, $cur_p);
+                        if (Rmpz_cmp($X1, $B) > 0) {
+                            ++$filtered_primes;
+                            next;
+                        }
+
+                        push @P, $cur_p;
+                        push @Z, $Z_mpz;
+                        next;
+                    }
+                    else {
+                        return 0 if defined($cap_uv);
+                        Rmpz_set_str($next_z, "$np", 10);
+                        if (defined $cap_z && Rmpz_cmp($next_z, $cap_z) > 0) {
+                            $exhausted = 1 if defined($max_p_allowed) && $cap_z == $max_p_allowed;
+                            return 0;
+                        }
+                        $cur_p_z = Rmpz_init_set($next_z);
+                        goto PROCESS_GMP_PRIME;
+                    }
                 }
 
-                # primes of the class that are not in the table are > $have
-                $p0 //= $have + 1;
+                Rmpz_set_str($next_z, Math::Prime::Util::GMP::next_prime(Rmpz_get_str($cur_p_z, 10)), 10);
+                return 0 if defined($cap_uv);
+                if (defined $cap_z && Rmpz_cmp($next_z, $cap_z) > 0) {
+                    $exhausted = 1 if defined($max_p_allowed) && $cap_z == $max_p_allowed;
+                    return 0;
+                }
+                Rmpz_set($cur_p_z, $next_z);
 
-                my $z = Rmpz_init();
-                Rmpz_mul_ui($z, $prefix[$j - 1], $p0);
-                return if Rmpz_cmp($z, $B) > 0;
-                push @prefix, $z;
+              PROCESS_GMP_PRIME:
+                next if !class_ok_z($cur_p_z);
+                next if $m_nontrivial && (Rmpz_divisible_p($mbase, $cur_p_z) || Rmpz_divisible_p($L0, $cur_p_z));
+
+                my $zs    = Math::Prime::Util::GMP::znorder(Rmpz_get_str($BASE, 10), Rmpz_get_str($cur_p_z, 10));
+                my $Z_mpz = Rmpz_init_set_str("$zs", 10);
+
+                Rmpz_add_ui($X1, $Z_mpz, 1);
+                Rmpz_mul($X1, $X1, $cur_p_z);
+                if (Rmpz_cmp($X1, $B) > 0) {
+                    ++$filtered_primes;
+                    next;
+                }
+
+                push @P, Rmpz_init_set($cur_p_z);
+                push @Z, $Z_mpz;
             }
+
+            return 1;
+        }
+
+        # prefix[j] = mbase * (product of the j smallest allowed primes OF THE CLASS)
+        my @prefix = (Rmpz_init_set($mbase));
+        for my $j (1 .. $c) {
+            Rmpz_fdiv_q($T, $B, $prefix[$j - 1]);
+            my $ok =
+                Rmpz_fits_ulong_p($T)
+              ? ensure_prime($j - 1, Rmpz_get_ui($T), undef)
+              : ensure_prime($j - 1, undef,           $T);
+            return if !$ok;
+
+            my $z  = Rmpz_init();
+            my $pj = $P[$j - 1];
+            if (!ref($pj)) {
+                Rmpz_mul_ui($z, $prefix[$j - 1], $pj);
+            }
+            else {
+                Rmpz_mul($z, $prefix[$j - 1], $pj);
+            }
+            return if Rmpz_cmp($z, $B) > 0;
+            push @prefix, $z;
         }
 
         # The bound A matters only if it is above the smallest possible value.
@@ -395,31 +516,14 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
         my $A_matters = (Rmpz_cmp($A, $prefix[$c]) > 0) ? 1 : 0;
         Rmpz_set($A, $prefix[$c]) if !$A_matters;
 
-        my $sieve_max = sieve_for(\@prefix, $c);
-
-        # Allowed primes of the class (and their orders); the last element is a
-        # sentinel larger than every loop bound (and a lower bound for every unlisted prime).
-        my (@P, @Z);
-        {
-            my $cp = $CP{$t} // [];
-            my $cz = $CZ{$t} // [];
-            for my $i (0 .. $#$cp) {
-                my $p = $cp->[$i];
-                last if $p > $sieve_max;
-                my $z_mpz = $cz->[$i];
-
-                # n/p == 1 (mod z_p) and n/p > 1, so n >= p*(z_p + 1)
-                Rmpz_add_ui($X1, $z_mpz, 1);
-                Rmpz_mul_ui($X1, $X1, $p);
-                if (Rmpz_cmp($X1, $B) > 0) { ++$filtered_primes; next }
-
-                next if $m_nontrivial && (Rmpz_divisible_ui_p($mbase, $p) || Rmpz_divisible_ui_p($L0, $p));
-                push @P, $p;
-                push @Z, $z_mpz;
-            }
-            push @P, $sieve_max + 1;
-            push @Z, Rmpz_init_set_ui(1);
+        # Largest prime that can appear in any non-terminal position
+        $max_p_allowed = Rmpz_init_set_ui(3);
+        for my $depth (0 .. $c - 2) {
+            Rmpz_fdiv_q($T, $B, $prefix[$depth]);
+            Rmpz_root($T, $T, $c - $depth);
+            Rmpz_set($max_p_allowed, $T) if Rmpz_cmp($T, $max_p_allowed) > 0;
         }
+        my $max_p_uv = Rmpz_fits_ulong_p($max_p_allowed) ? Rmpz_get_ui($max_p_allowed) : undef;
 
         # Per-depth state
         my @M  = map { Rmpz_init() } 0 .. $c;    # m
@@ -444,17 +548,39 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
 
             Rmpz_fdiv_q($qmax, $B, $m);
 
-            my $lo = $P[$i0];
-
             # Bound of the loop over primes: p^rem <= qmax. lo > hi means dead node.
             Rmpz_root($T, $qmax, $rem);
-            my $hi = Rmpz_get_ui($T);    # fits: qmax^(1/rem) <= sieve limit
-            return if $lo > $hi;
+            my $hi_z  = Rmpz_init_set($T);
+            my $hi_uv = Rmpz_fits_ulong_p($hi_z) ? Rmpz_get_ui($hi_z) : undef;
+
+            return if !ensure_prime($i0, $hi_uv, $hi_z);
+            my $lo = $P[$i0];
+            return if (!ref($lo) ? (defined($hi_uv) && $lo > $hi_uv) : (Rmpz_cmp($lo, $hi_z) > 0));
 
             # Lower bound for the cofactor: the product of the next primes of the class
-            Rmpz_set_ui($qmin, $lo);
-            Rmpz_mul_ui($qmin, $qmin, $P[$i0 + $_ > $#P ? $#P : $i0 + $_]) for 1 .. $rem - 1;
-            return if Rmpz_cmp($qmin, $qmax) > 0;
+            if (!ref($lo)) {
+                Rmpz_set_ui($qmin, $lo);
+            }
+            else {
+                Rmpz_set($qmin, $lo);
+            }
+            for my $offset (1 .. $rem - 1) {
+                my $idx = $i0 + $offset;
+                if (ensure_prime($idx, $max_p_uv, $max_p_allowed)) {
+                    my $pk = $P[$idx];
+                    if (!ref($pk)) {
+                        Rmpz_mul_ui($qmin, $qmin, $pk);
+                    }
+                    else {
+                        Rmpz_mul($qmin, $qmin, $pk);
+                    }
+                }
+                else {
+                    Rmpz_add_ui($T, $max_p_allowed, 1);
+                    Rmpz_mul($qmin, $qmin, $T);
+                }
+                return if Rmpz_cmp($qmin, $qmax) > 0;
+            }
 
             if ($A_matters) {
                 Rmpz_cdiv_q($aq, $A, $m);
@@ -490,7 +616,12 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
                     # one prime of the ordinary loop; estimate how many primes that is.
                     my $thr = $force_count;
                     if ($force_ratio > 0) {
-                        my $N_est = $hi > $lo ? ($hi / log($hi) - $lo / log($lo > 2 ? $lo : 3)) : 1;
+                        my $lo_val = !ref($lo)       ? $lo    : Rmpz_get_d($lo);
+                        my $hi_val = defined($hi_uv) ? $hi_uv : Rmpz_get_d($hi_z);
+                        my $N_est =
+                          $hi_val > $lo_val
+                          ? ($hi_val / log($hi_val) - $lo_val / log($lo_val > 2 ? $lo_val : 3))
+                          : 1;
                         $N_est = 1 if $N_est < 1;
                         my $by_cost = $force_ratio * $N_est;
                         $thr = $by_cost if $by_cost > $thr;
@@ -500,13 +631,14 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
 
                         ++$forced_nodes;
                         Rmpz_set($Q, $F);
+                        my $lo_str = !ref($lo) ? $lo : Rmpz_get_str($lo, 10);
 
                         while (Rmpz_cmp($Q, $qmax) <= 0) {
                             ++$factorizations;
 
                             my $qs = Rmpz_fits_ulong_p($Q) ? Rmpz_get_ui($Q) : Rmpz_get_str($Q, 10);
 
-                            if (is_rough($qs, $lo)) {
+                            if (is_rough($qs, $lo_str)) {
 
                                 my $pass = 1;
 
@@ -526,7 +658,7 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
 
                                 if ($pass) {
                                     my @f = ($rem == 1) ? ([$qs, 1]) : factor_exp($qs);
-                                    if (@f == $rem && $f[0][0] >= $lo) {
+                                    if (@f == $rem && $f[0][0] >= $lo_str) {
                                         my $ok = 1;
                                         Rmpz_mul($N, $m, $Q);
                                         Rmpz_sub_ui($N1, $N, 1);
@@ -560,8 +692,9 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
                 my $child_lcm = $LL[$d + 1];
 
                 for (my $i = $i0 ; ; ++$i) {
+                    last if !ensure_prime($i, $hi_uv, $hi_z);
                     my $p = $P[$i];
-                    last if $p > $hi;
+                    last if (!ref($p) ? (defined($hi_uv) && $p > $hi_uv) : (Rmpz_cmp($p, $hi_z) > 0));
                     my $z_mpz = $Z[$i];
 
                     # z_p must be coprime to m (a prime of m cannot divide both n and n-1)
@@ -573,14 +706,24 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
                     # L divides n-1, hence L < n <= B
                     next if Rmpz_cmp($child_lcm, $B) >= 0;
 
-                    Rmpz_mul_ui($child_m, $m, $p);
+                    if (!ref($p)) {
+                        Rmpz_mul_ui($child_m, $m, $p);
+                    }
+                    else {
+                        Rmpz_mul($child_m, $m, $p);
+                    }
                     __SUB__->($d + 1, $i + 1, $rem - 1);
 
                     if (defined $best) {
                         Rmpz_fdiv_q($qmax, $B, $m);
-                        Rmpz_root($T, $qmax, $rem);
-                        $hi = Rmpz_get_ui($T);
-                        last if $p >= $hi;
+                        Rmpz_root($hi_z, $qmax, $rem);
+                        $hi_uv = Rmpz_fits_ulong_p($hi_z) ? Rmpz_get_ui($hi_z) : undef;
+                        last
+                          if (
+                              !ref($p)
+                              ? (defined($hi_uv) && $p >= $hi_uv)
+                              : (Rmpz_cmp($p, $hi_z) >= 0)
+                             );
                     }
                 }
 
@@ -596,18 +739,29 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
 
             my $i;
             for ($i = $i0 ; ; ++$i) {
+                last if !ensure_prime($i, $hi_uv, $hi_z);
                 my $p = $P[$i];
-                last if $p > $hi;
+                last if (!ref($p) ? (defined($hi_uv) && $p > $hi_uv) : (Rmpz_cmp($p, $hi_z) > 0));
 
                 Rmpz_lcm($L2, $L, $Z[$i]);
-                Rmpz_mul_ui($M2, $m, $p);
+                if (!ref($p)) {
+                    Rmpz_mul_ui($M2, $m, $p);
+                }
+                else {
+                    Rmpz_mul($M2, $m, $p);
+                }
 
                 # m2 has no inverse modulo L2 exactly when gcd(m, z_p) != 1: such primes are
                 # rejected here, so no separate gcd test is needed in this loop.
                 inv_mod($TT, $M2, $L2) or next;
 
                 # common case: the residue is above the window -> no terminal prime
-                Rmpz_fdiv_q_ui($H, $qmax, $p);
+                if (!ref($p)) {
+                    Rmpz_fdiv_q_ui($H, $qmax, $p);
+                }
+                else {
+                    Rmpz_fdiv_q($H, $qmax, $p);
+                }
                 next if Rmpz_cmp($TT, $H) > 0;
 
                 # ---- rare path: the residue is inside the window ----
@@ -621,9 +775,21 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
                     Rmpz_set($S, $L2);
                 }
 
-                Rmpz_set_ui($LO, $p + 2);
+                if (!ref($p)) {
+                    Rmpz_set_ui($LO, $p);
+                    Rmpz_add_ui($LO, $LO, 2);
+                }
+                else {
+                    Rmpz_add_ui($LO, $p, 2);
+                }
+
                 if ($A_matters) {
-                    Rmpz_cdiv_q_ui($T2, $aq, $p);
+                    if (!ref($p)) {
+                        Rmpz_cdiv_q_ui($T2, $aq, $p);
+                    }
+                    else {
+                        Rmpz_cdiv_q($T2, $aq, $p);
+                    }
                     Rmpz_set($LO, $T2) if Rmpz_cmp($T2, $LO) > 0;
                 }
 
@@ -638,9 +804,14 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
 
                 if (defined $best) {
                     Rmpz_fdiv_q($qmax, $B, $m);
-                    Rmpz_root($T, $qmax, 2);
-                    $hi = Rmpz_get_ui($T);
-                    last if $p >= $hi;
+                    Rmpz_root($hi_z, $qmax, 2);
+                    $hi_uv = Rmpz_fits_ulong_p($hi_z) ? Rmpz_get_ui($hi_z) : undef;
+                    last
+                      if (
+                          !ref($p)
+                          ? (defined($hi_uv) && $p >= $hi_uv)
+                          : (Rmpz_cmp($p, $hi_z) >= 0)
+                         );
                 }
             }
 
@@ -674,7 +845,12 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
                 next if $r + 1 > $k;
                 for my $e (2 .. $emax) {
                     my $nm = Rmpz_init();
-                    Rmpz_ui_pow_ui($nm, $p, $e);
+                    if (!ref($p)) {
+                        Rmpz_ui_pow_ui($nm, $p, $e);
+                    }
+                    else {
+                        Rmpz_pow_ui($nm, $p, $e);
+                    }
                     Rmpz_mul($nm, $nm, $m0);
                     last if Rmpz_cmp($nm, $B) > 0;
                     my $nl = Rmpz_init();
@@ -699,43 +875,98 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
     if ($k == 1) {
 
         # Smallest n = p^2 with b^(p-1) == 1 (mod p^2) (smallest Wieferich prime to base b)
-        my $lo_p = 3;
-        my $hi_p = 100_000;
+        my $max_p_z;
+        my $max_p_uv;
+        if (defined $max_bound) {
+            $max_p_z = Rmpz_init();
+            Rmpz_sqrt($max_p_z, $max_bound);
+            $max_p_uv = Rmpz_fits_ulong_p($max_p_z) ? Rmpz_get_ui($max_p_z) : undef;
+        }
 
-      WIEF_LOOP: while (1) {
-            if (defined $max_bound) {
-                Rmpz_sqrt($T, $max_bound);
-                my $max_p = Rmpz_fits_ulong_p($T) ? Rmpz_get_ui($T) : 4294967295;
-                last           if $lo_p > $max_p;
-                $hi_p = $max_p if $hi_p > $max_p;
-            }
+        my $p   = 2;
+        my $p_z = undef;
 
-            foreach my $p (@{primes($lo_p, $hi_p)}) {
-                my $bp = Rmpz_fdiv_ui($BASE, $p);
-                next if $bp == 0;
-                Rmpz_ui_pow_ui($PE, $p, 2);
-                Rmpz_powm_ui($R, $BASE, $p - 1, $PE);
-                if (Rmpz_cmp_ui($R, 1) == 0) {
-                    $best = Rmpz_init_set($PE);
-                    last WIEF_LOOP;
+        while (1) {
+            if (!defined $p_z) {
+                my $np = next_prime($p);
+                if (!ref($np) && $np <= UV_MAX_32) {
+                    last if defined($max_p_uv) && $np > $max_p_uv;
+                    $p = $np;
+
+                    my $bp = Rmpz_fdiv_ui($BASE, $p);
+                    next if $bp == 0;
+
+                    if ($p <= 65535) {
+                        if (powmod($bp, $p - 1, $p * $p) == 1) {
+                            $best = Rmpz_init();
+                            Rmpz_ui_pow_ui($best, $p, 2);
+                            last;
+                        }
+                    }
+                    else {
+                        Rmpz_ui_pow_ui($PE, $p, 2);
+                        Rmpz_powm_ui($R, $BASE, $p - 1, $PE);
+                        if (Rmpz_cmp_ui($R, 1) == 0) {
+                            $best = Rmpz_init_set($PE);
+                            last;
+                        }
+                    }
+                }
+                else {
+                    last if defined($max_p_uv);
+                    $p_z = Rmpz_init_set_str("$np", 10);
+                    goto CHECK_K1_GMP;
                 }
             }
+            else {
+                Rmpz_set_str($p_z, Math::Prime::Util::GMP::next_prime(Rmpz_get_str($p_z, 10)), 10);
 
-            $lo_p = $hi_p + 1;
-            die "Search limit exceeded\n" if $lo_p > 4294967295;
-            $hi_p *= 8;
-            $hi_p = 4294967295 if $hi_p > 4294967295;
+              CHECK_K1_GMP:
+                last if defined($max_p_z) && Rmpz_cmp($p_z, $max_p_z) > 0;
+                Rmpz_fdiv_r($R, $BASE, $p_z);
+                next if Rmpz_sgn($R) == 0;
+
+                Rmpz_mul($PE, $p_z, $p_z);
+                Rmpz_sub_ui($T, $p_z, 1);
+                Rmpz_powm($R, $BASE, $T, $PE);
+                if (Rmpz_cmp_ui($R, 1) == 0) {
+                    $best = Rmpz_init_set($PE);
+                    last;
+                }
+            }
         }
     }
     else {
         # prefix0[j] = product of the j smallest odd primes not dividing base
         my @prefix0 = (Rmpz_init_set_ui(1));
         {
-            my $p = 2;
+            my $p   = 2;
+            my $p_z = undef;
             for my $j (1 .. $k) {
-                do { $p = next_prime($p) } while Rmpz_divisible_ui_p($BASE, $p);
                 my $z = Rmpz_init();
-                Rmpz_mul_ui($z, $prefix0[$j - 1], $p);
+                while (1) {
+                    if (!defined $p_z) {
+                        my $np = next_prime($p);
+                        if (!ref($np) && $np <= UV_MAX_32) {
+                            $p = $np;
+                            next if Rmpz_divisible_ui_p($BASE, $p);
+                            Rmpz_mul_ui($z, $prefix0[$j - 1], $p);
+                            last;
+                        }
+                        else {
+                            $p_z = Rmpz_init_set_str("$np", 10);
+                            next if Rmpz_divisible_p($BASE, $p_z);
+                            Rmpz_mul($z, $prefix0[$j - 1], $p_z);
+                            last;
+                        }
+                    }
+                    else {
+                        Rmpz_set_str($p_z, Math::Prime::Util::GMP::next_prime(Rmpz_get_str($p_z, 10)), 10);
+                        next if Rmpz_divisible_p($BASE, $p_z);
+                        Rmpz_mul($z, $prefix0[$j - 1], $p_z);
+                        last;
+                    }
+                }
                 return undef if defined($max_bound) && Rmpz_cmp($z, $max_bound) > 0;
                 push @prefix0, $z;
             }
@@ -749,6 +980,8 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
         Rmpz_mul_ui($B_cur, $B_cur, 64);
         Rmpz_set_ui($B_cur, 10_000) if Rmpz_cmp_ui($B_cur, 10_000) < 0;
 
+        my $wief_limit = Rmpz_init();
+
         while (!defined $best) {
             if (defined $max_bound) {
                 last                         if Rmpz_cmp($A_cur, $max_bound) > 0;
@@ -757,14 +990,13 @@ sub smallest_strong_fermat_psp ($base_in, $k, %opt) {
 
             Rmpz_set($B, $B_cur);
 
-            # Extend prime tables (and Wieferich primes) up to B_cur^(1/2)
-            sieve_for(\@prefix0, $k);
+            # Any Wieferich factor w^e (e >= 2) has w^2 * prefix0[k - 1] <= B
+            Rmpz_fdiv_q($wief_limit, $B, $prefix0[$k - 1]);
+            Rmpz_sqrt($wief_limit, $wief_limit);
+            extend_wieferich($wief_limit);
 
-            my @keys = sort { $a <=> $b } keys %CP;
-
-            for my $t (@keys) {
-                last if $t * $k >= Rmpz_sizeinbase($B, 2);    # primes in class have p > 2^t
-
+            my $max_bits = Rmpz_sizeinbase($B, 2);
+            for (my $t = 0 ; $t * $k < $max_bits ; ++$t) {
                 $ce = $t == 0 ? 0 : $t - 1;
                 $cr = $t == 0 ? 1 : -1;
 
