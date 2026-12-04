@@ -1061,6 +1061,7 @@ A nice collection of day-to-day Perl scripts.
     * [Number to digits subquadratic algorithm](./Math/number_to_digits_subquadratic_algorithm.pl)
     * [Number to digits subquadratic algorithm mpz](./Math/number_to_digits_subquadratic_algorithm_mpz.pl)
     * [Numbers with pow 2 divisors](./Math/numbers_with_pow_2_divisors.pl)
+    * [Odd fibonacci pseudoprimes in range mpz](./Math/odd_fibonacci_pseudoprimes_in_range_mpz.pl)
     * [Omega prime divisors](./Math/omega_prime_divisors.pl)
     * [Omega prime numbers in range](./Math/omega_prime_numbers_in_range.pl)
     * [Omega prime numbers in range mpz](./Math/omega_prime_numbers_in_range_mpz.pl)
