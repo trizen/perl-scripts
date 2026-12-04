@@ -698,6 +698,7 @@ A nice collection of day-to-day Perl scripts.
     * [Bitstring prime sieve vec](./Math/bitstring_prime_sieve_vec.pl)
     * [Both truncatable primes in base](./Math/both_truncatable_primes_in_base.pl)
     * [Bpsw counter-example search](./Math/bpsw_counter-example_search.pl)
+    * [Bpsw counter-example search fast](./Math/bpsw_counter-example_search_fast.pl)
     * [BPSW primality test](./Math/BPSW_primality_test.pl)
     * [BPSW primality test mpz](./Math/BPSW_primality_test_mpz.pl)
     * [Brazilian primes constant](./Math/brazilian_primes_constant.pl)
