@@ -17,8 +17,8 @@
 #                   generators and a re-selection with a larger --smooth keep running
 #   --gate=B        try the subset-product solver when (pool size) - log2(group size) >= -B
 #                   (default: 6)
-#   --kmax=K        the meet-in-the-middle tables have at most 2^K entries (default: 22; K=23
-#                   needs ~2 GB of RAM, K=24 ~4 GB)
+#   --kmax=K        the meet-in-the-middle table has at most 2^K entries, about 160 bytes each
+#                   (default: 22 = ~0.7 GB; K=24 = ~2.7 GB; maximum 24)
 #   --ext=N         max number of smooth numbers enumerated by the large-prime generator
 #                   per round (default: 3_000_000; 0 disables it)
 #   --quiet         less logging
@@ -89,6 +89,7 @@ STDERR->autoflush(1);
 
 use constant LOG2    => log(2);
 use constant MAX_BLK => 4611686018427387904;    # 2^62
+use constant NMIN    => 8;                      # smallest pool worth a solver run
 use constant EMAX    => 6;                      # largest exponent of an odd prime in an order
 
 my %OPT = (
@@ -277,7 +278,8 @@ sub extend_type1 ($sel, $Y, $limit_count, $seen) {
                 my $n = $d << $a;
                 last if $n >= MAX_BLK || ($n >> $a) != $d;
                 ++$count;
-                my $p  = $n + 1;
+                my $p = $n + 1;
+                next if $p < 7;
                 my $r5 = $p % 5;
                 next if $r5 != 2 && $r5 != 3;
                 next if $seen->{$p};
@@ -321,6 +323,13 @@ sub extend_type1 ($sel, $Y, $limit_count, $seen) {
 # Greedy selection of the prime sets S_- / S_+ (with exponent caps) for one (t, w) class
 # ---------------------------------------------------------------------------
 
+# log2 of the expected number of solutions: (2^n - n - 1) subsets of size >= 2 over |G| = 2^bits
+sub log2_solutions ($n, $bits) {
+    return -50 - $bits if $n < 3;
+    my $subsets = $n > 50 ? $n : log(2**$n - $n - 1) / LOG2;
+    return $subsets - $bits;
+}
+
 sub phi_bits ($q, $e) {
     return 0                                              if $e <= 0;
     return log($q - 1) / LOG2 + ($e - 1) * log($q) / LOG2 if $q > 2;
@@ -340,7 +349,7 @@ sub greedy_select ($items, $max_bits) {
         push @reqs, \@r;
     }
 
-    my (%allow, %side_of, @list);
+    my (%allow, %side_of);
     my $bits = 1;    # the Z/2 coordinate (Jacobi symbol)
     my $best;
 
@@ -368,15 +377,16 @@ sub greedy_select ($items, $max_bits) {
         }
 
         # record the snapshot
-        my $margin = $enabled - $bits;
-        if (!$best || $margin > $best->{margin} || ($enabled >= 1 && $best->{n} == 0)) {
-            $best = {
-                     margin  => $margin,
-                     n       => $enabled,
-                     bits    => $bits,
-                     allow   => {%allow},
-                     side_of => {%side_of},
-                    };
+        my $margin = log2_solutions($enabled, $bits + 2 * phi_bits(2, max(@{$items->[0]}[2, 3])) * 0);
+
+        # Smaller pools always look better (the pool grows slower than log2|G|), so only
+        # snapshots with a pool large enough to be worth a solver run are compared.
+        my $snap = {margin => $margin, n => $enabled, bits => $bits, allow => {%allow}, side_of => {%side_of}};
+        if ($enabled >= NMIN) {
+            $best = $snap if !$best || $best->{n} < NMIN || $margin > $best->{margin};
+        }
+        elsif (!$best || ($best->{n} < NMIN && $enabled >= $best->{n})) {
+            $best = $snap;
         }
         last if $bits > $max_bits;
 
@@ -427,24 +437,24 @@ sub greedy_select ($items, $max_bits) {
         $used{"o$_->[0]"} = max($used{"o$_->[0]"} // 0, $_->[1]) for @{$it->[4]};
         $used{"w$_->[0]"} = max($used{"w$_->[0]"} // 0, $_->[1]) for @{$it->[5]};
     }
-    my $bits = 1;
+    my $ebits = 1;
     for my $key (sort keys %used) {
         my $q = substr($key, 1);
         push @list, [$q, substr($key, 0, 1), $used{$key}];
-        $bits += phi_bits($q, $used{$key});
+        $ebits += phi_bits($q, $used{$key});
     }
 
     my ($t, $w) = @{$pool[0]}[2, 3] if @pool;
     ($t, $w) = @{$items->[0]}[2, 3] if !@pool;
     my $e2 = max($t, $w);
-    $bits += phi_bits(2, $e2);
+    $ebits += phi_bits(2, $e2);
 
     return {
             list   => \@list,
             pool   => \@pool,
-            bits   => $bits,
+            bits   => $ebits,
             n      => scalar(@pool),
-            margin => scalar(@pool) - $bits,
+            margin => log2_solutions(scalar(@pool), $ebits),
             t      => $t,
             w      => $w,
            };
@@ -711,7 +721,7 @@ sub selftest () {
 
     # 3. the CRT target satisfies N == 1 (mod L_-) and N == -1 (mod L_+)
     my @items;
-    my $it_all = scan_range_local(7, 400000, 60);
+    my $it_all = scan_range_local(7, 3000000, 300);
     my %by;
     push @{$by{"$_->[2],$_->[3]"}}, $_ for @$it_all;
     my $tested = 0;
@@ -831,7 +841,6 @@ sub search_continuously () {
         # ---- 3. large type I primes for the best classes ---------------------------------
         if ($OPT{ext} > 0) {
             for my $c (sort { $b->[1]{margin} <=> $a->[1]{margin} } @cands) {
-                last if $c->[1]{margin} < -40;
                 my $extra = extend_type1($c->[1], $Y, $OPT{ext}, \%seen);
                 if (@$extra) {
                     push @items, @$extra;
@@ -913,7 +922,7 @@ $::T0 = time();
 
 exit(selftest() ? 1 : 0) if $OPT{selftest};
 
-die "--kmax must be between 8 and 26\n" if $OPT{kmax} < 8 || $OPT{kmax} > 26;
-die "--growth must be > 1\n"            if $OPT{growth} <= 1;
+die "--kmax must be between 8 and 24 (the left table needs about 160 bytes per entry: K=22 ~ 0.7 GB, K=24 ~ 2.7 GB)\n" if $OPT{kmax} < 8 || $OPT{kmax} > 24;
+die "--growth must be > 1\n"                                                                                           if $OPT{growth} <= 1;
 
 search_continuously();
