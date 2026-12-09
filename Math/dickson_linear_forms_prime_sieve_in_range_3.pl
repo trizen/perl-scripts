@@ -7,31 +7,29 @@
 #   2. Tables:     Packs the next primes into byte lookup tables of period Q <= 128 MB.
 #   3. Test:       Checks survivors with is_prime(), largest form first.
 #
-# Uses native 64-bit integers below 2^61 and promotes A, B, M, R, and forms together to Math::GMPz
-# (constructed via strings so 32-bit C long on 64-bit Windows LLP64 never truncates 64-bit Perl IVs).
+# Uses Math::Prime::Util (ntheory) arbitrary-precision integer functions (plain Perl IVs/UVs
+# when values fit in 64 bits, automatically promoted to decimal strings beyond 64 bits).
 
 use utf8;
 use 5.036;
-use ntheory    qw(primes nth_prime gcd invmod vecprod is_prime);
-use Math::GMPz qw(Rmpz_fdiv_ui);
+use ntheory qw(
+  primes nth_prime gcd invmod vecprod is_prime
+  addint subint mulint divint modint divrem
+  mulmod cmpint absint
+);
 use Test::More tests => 51;
 
 use constant {
-              NATIVE      => 1 << 61,
               MAX_WHEEL   => 1 << 24,
               TABLE_BYTES => 1 << 27,
               MAX_TABLES  => 8,
              };
 
-sub Z    ($n)     { ref $n                      ? $n                   : Math::GMPz->new("$n") }
-sub norm ($n)     { (ref $n || length($n) > 18) ? Z($n)                : $n + 0 }
-sub umod ($n, $p) { ref $n                      ? Rmpz_fdiv_ui($n, $p) : $n % $p }
-
 sub lower_bound ($R, $x) {
     my ($lo, $hi) = (0, scalar @$R);
     while ($lo < $hi) {
         my $mid = ($lo + $hi) >> 1;
-        $R->[$mid] < $x ? ($lo = $mid + 1) : ($hi = $mid);
+        cmpint($R->[$mid], $x) < 0 ? ($lo = $mid + 1) : ($hi = $mid);
     }
     return $lo;
 }
@@ -40,8 +38,8 @@ sub new_sieve ($forms) {
     my @pool;
     for my $p (@{primes(nth_prime(@$forms + 64))}) {
         my %bad = map {
-            my $a = umod($_->[0], $p);
-            $a ? ((($p - umod($_->[1], $p)) * invmod($a, $p)) % $p => 1) : ()
+            my $a = modint($_->[0], $p);
+            $a ? (mulmod($p - modint($_->[1], $p), invmod($a, $p), $p) => 1) : ()
         } @$forms;
         my @S = grep { !$bad{$_} } 0 .. $p - 1;
         next if @S == $p;
@@ -57,33 +55,25 @@ sub grow_wheel ($st, $W) {
         my ($p, $S) = @{$pool->[$st->{n}]};
         my ($M, $R, $s) = (@$st{qw(M R)}, scalar @$S);
         last if @$R * $s > MAX_WHEEL;
-        last
-          if (ref $M || ref $W || $M > (1 << 30) || $W > (1 << 30))
-          ? Z($M) * ($s * $p * 3) >= Z($W) * (($p - $s) * 10)
-          : $M * $s * $p * 3 >= $W * ($p - $s) * 10;
-
-        if (!ref $M && $M > NATIVE / $p) {
-            $M  = Z($M);
-            @$R = map { Z($_) } @$R;
-        }
+        last if cmpint(mulint($M, $s * $p * 3), mulint($W, ($p - $s) * 10)) >= 0;
 
         # CRT lift: x = r + M*t lies in S_p (mod p) for t == (s - r)/M (mod p); bucketing by t keeps R sorted
-        my $Minv  = invmod(umod($M, $p), $p);
-        my @sigma = map { $_ * $Minv % $p } @$S;
-        my @Mt    = map { $M * $_ } 0 .. $p - 1;
+        my $Minv  = invmod(modint($M, $p), $p);
+        my @sigma = map { mulmod($_, $Minv, $p) } @$S;
+        my @Mt    = map { mulint($M, $_) } 0 .. $p - 1;
         my @T     = map {
             my $rho = $_;
             [map { ($_ - $rho) % $p } @sigma]
         } 0 .. $p - 1;
-        my @rho    = map { umod($_, $p) * $Minv % $p } @$R;
+        my @rho    = map { mulmod(modint($_, $p), $Minv, $p) } @$R;
         my @bucket = map { [] } 1 .. $p;
 
         my $i = 0;
         for my $r (@$R) {
-            push @{$bucket[$_]}, $r + $Mt[$_] for @{$T[$rho[$i++]]};
+            push @{$bucket[$_]}, addint($r, $Mt[$_]) for @{$T[$rho[$i++]]};
         }
 
-        @$st{qw(R M tab)} = ([map { @$_ } @bucket], $M * $p, {});
+        @$st{qw(R M tab)} = ([map { @$_ } @bucket], mulint($M, $p), {});
         $st->{n}++;
     }
 }
@@ -101,58 +91,55 @@ sub make_table ($group) {
 }
 
 sub all_prime ($m, $terms) {
-    my $big =
-         ref $m
-      || (grep { ref $_->[0] || ref $_->[1] } @$terms)
-      || abs($m) > (1 << 30)
-      || (grep { abs($_->[0]) > (1 << 30) || abs($_->[1]) > (1 << 60) } @$terms);
-    $m = Z($m) if $big;
     for my $t (@$terms) {
-        my $v = $big ? Z($t->[0]) * $m + Z($t->[1]) : $t->[0] * $m + $t->[1];
-        return 0 unless is_prime($v);
+        return 0 unless is_prime(addint(mulint($t->[0], $m), $t->[1]));
     }
     return 1;
 }
 
 sub linear_form_primes_in_range ($A, $B, $terms, $first = 0) {
-    ($A, $B) = (norm($A), norm($B));
-    return [] if (ref $A || ref $B ? Z($A) > Z($B) : $A > $B) || !@$terms;
+    ($A, $B) = (addint($A, 0), addint($B, 0));
+    return [] if cmpint($A, $B) > 0 || !@$terms;
 
-    my @terms = map { [norm($_->[0]), norm($_->[1])] } @$terms;
+    my @terms = map { [addint($_->[0], 0), addint($_->[1], 0)] } @$terms;
     my @forms;
     for my $t (@terms) {
         my ($a, $b) = @$t;
-        if ($a == 0) {
+        if (cmpint($a, 0) == 0) {
             return [] unless is_prime($b);
             next;
         }
-        my $g = norm(gcd($a, $b));
-        if ($g > 1) {    # g | a*m + b: prime only if a*m + b == g
-            my ($aa, $bb, $gg) = (ref $a || ref $b || ref $g) ? (Z($a), Z($b), Z($g)) : ($a, $b, $g);
-            return [] if ($gg - $bb) % $aa;
-            my $m0 = ($gg - $bb) / $aa;
-            my $in = (ref $A || ref $B || ref $m0) ? (Z($A) <= Z($m0) && Z($m0) <= Z($B)) : ($A <= $m0 && $m0 <= $B);
+        my $g = gcd($a, $b);
+        if (cmpint($g, 1) > 0) {    # g | a*m + b: prime only if a*m + b == g
+            my ($m0, $rem) = divrem(subint($g, $b), $a);
+            return [] if cmpint($rem, 0) != 0;
+            my $in = cmpint($A, $m0) <= 0 && cmpint($m0, $B) <= 0;
             return ($in && all_prime($m0, \@terms)) ? [$m0] : [];
         }
         push @forms, $t;
     }
-    return $first ? [$A] : [$A .. $B] unless @forms;
+    if (!@forms) {
+        return [$A] if $first;
+        my @all;
+        for (my $m = $A ; cmpint($m, $B) <= 0 ; $m = addint($m, 1)) {
+            push @all, $m;
+        }
+        return \@all;
+    }
 
     state $key = '';
     state $st  = '';
     my $k = join ';', map { "$_->[0],$_->[1]" } @forms;
     ($key, $st) = ($k, new_sieve(\@forms)) if $k ne $key;
 
-    my $W =
-      (ref $A || ref $B || abs($A) > (1 << 60) || abs($B) > (1 << 60))
-      ? Z($B) - Z($A) + 1
-      : $B - $A + 1;
+    my $W = addint(subint($B, $A), 1);
     grow_wheel($st, $W);
     my ($M, $R, $pool) = @$st{qw(M R pool)};
+    my $small_M = cmpint($M, 1 << 61) <= 0;
 
     my (@tab, @Q);
     my @used = @{$pool}[0 .. $st->{n} - 1];
-    if (!ref $M) {
+    if ($small_M) {
         my $cand = (0 + "$W") * @$R / $M;
         my $i    = $st->{n};
         while ($i < @$pool && @tab < MAX_TABLES) {
@@ -173,23 +160,8 @@ sub linear_form_primes_in_range ($A, $B, $terms, $first = 0) {
         }
     }
 
-    my $big = (grep { ref $_ } $M, $A, $B, map { @$_ } @forms) ? 1 : 0;
-    if (!$big) {
-        my ($am, $bm, $mm) = (0, 0, abs($A) > abs($B) ? abs($A) : abs($B));
-        for my $f (@forms) {
-            $am = abs($f->[0]) if abs($f->[0]) > $am;
-            $bm = abs($f->[1]) if abs($f->[1]) > $bm;
-        }
-        $big = ($am > 0 && $mm >= NATIVE / $am) || $am * $mm + $bm >= NATIVE;
-    }
-    if ($big) {
-        ($A, $B, $M) = (Z($A), Z($B), Z($M));
-        $R     = [map { Z($_) } @$R];
-        @forms = map { [Z($_->[0]), Z($_->[1])] } @forms;
-    }
-
-    my @F     = sort { abs($b->[0]) <=> abs($a->[0]) || abs($b->[1]) <=> abs($a->[1]) } @forms;
-    my $chain = join ' && ', map { "is_prime(\$F[$_][0]*\$m+\$F[$_][1])" } 0 .. $#F;
+    my @F     = sort { cmpint(absint($b->[0]), absint($a->[0])) || cmpint(absint($b->[1]), absint($a->[1])) } @forms;
+    my $chain = join ' && ', map { "is_prime(addint(mulint(\$F[$_][0], \$m), \$F[$_][1]))" } 0 .. $#F;
     my $test  = eval "sub (\$m) { $chain }" // die $@;
 
     # Exceptions: a sieved prime p may itself equal a*m + b
@@ -198,23 +170,23 @@ sub linear_form_primes_in_range ($A, $B, $terms, $first = 0) {
         my $p = $g->[0];
         for my $f (@forms) {
             my ($a, $b) = @$f;
-            next if ($p - $b) % $a;
-            my $m = ($p - $b) / $a;
-            $exc{$m} = $m if $m >= $A && $m <= $B;
+            my ($m, $r) = divrem(subint($p, $b), $a);
+            next if cmpint($r, 0) != 0;
+            $exc{$m} = $m if cmpint($m, $A) >= 0 && cmpint($m, $B) <= 0;
         }
     }
     my @sol = grep { $test->($_) } values %exc;
 
     my @q;
     my $lookups = join "\n", map {
-        my $rm = $big ? "umod(\$r, $Q[$_])" : '$r';
+        my $rm = $small_M ? '$r' : "modint(\$r, $Q[$_])";
         "vec(\$tab[$_], (\$q[$_] + $rm) % $Q[$_], 8) or next;"
     } 0 .. $#tab;
     my $scan = eval <<"CODE" // die $@;
     sub (\$lo, \$hi, \$base) {
         for my \$r (\@\$R[\$lo .. \$hi - 1]) {
             $lookups
-            my \$m = \$base + \$r;
+            my \$m = addint(\$base, \$r);
             $chain or next;
             push \@sol, \$m;
             return 1 if \$first;
@@ -223,17 +195,16 @@ sub linear_form_primes_in_range ($A, $B, $terms, $first = 0) {
     }
 CODE
 
-    my $rem = $A % $M;
-    $rem += $M if $rem < 0;
-    for (my $base = $A - $rem ; @$R && $base <= $B ; $base += $M) {
-        my $lo = $base < $A      ? lower_bound($R, $A - $base)     : 0;
-        my $hi = $B - $base < $M ? lower_bound($R, $B - $base + 1) : scalar(@$R);
-        @q = map { umod($base, $_) } @Q;
+    my $rem = modint($A, $M);
+    for (my $base = subint($A, $rem) ; @$R && cmpint($base, $B) <= 0 ; $base = addint($base, $M)) {
+        my $lo = cmpint($base,             $A) < 0 ? lower_bound($R, subint($A, $base))            : 0;
+        my $hi = cmpint(subint($B, $base), $M) < 0 ? lower_bound($R, addint(subint($B, $base), 1)) : scalar(@$R);
+        @q = map { modint($base, $_) } @Q;
         last if $scan->($lo, $hi, $base) && $first;
     }
 
     my %seen;
-    my @out = sort { $a <=> $b } grep { !$seen{$_}++ } @sol;
+    my @out = sort { cmpint($a, $b) } grep { !$seen{$_}++ } @sol;
     return $first ? [grep { defined } $out[0]] : \@out;
 }
 
@@ -242,21 +213,18 @@ sub find_first ($forms) {
     while (1) {
         my $sol = linear_form_primes_in_range($A, $B, $forms, 1);
         return $sol->[0] if @$sol;
-        ($A, $B) = ($B + 1, 2 * $B);
+        ($A, $B) = (addint($B, 1), mulint(2, $B));
     }
 }
 
 sub f ($n, $multiple = 1, $alpha = 1) {
-    return find_first([map { [$multiple * $_, $alpha] } 1 .. $n]);
+    return find_first([map { [mulint($multiple, $_), $alpha] } 1 .. $n]);
 }
 
 sub brute ($A, $B, $terms) {
-    my @terms = map { [norm($_->[0]), norm($_->[1])] } @$terms;
-    my ($m, $end, @sol) = (norm($A), norm($B));
-    ($m, $end) = (Z($m), Z($end)) if ref $m || ref $end;
-    my $step = ref $m ? Z(1) : 1;
-    for (; $m <= $end ; $m += $step) {
-        push @sol, $m if all_prime($m, \@terms);
+    my @sol;
+    for (my $m = addint($A, 0) ; cmpint($m, $B) <= 0 ; $m = addint($m, 1)) {
+        push @sol, $m if all_prime($m, $terms);
     }
     return \@sol;
 }
@@ -307,7 +275,7 @@ is_deeply(linear_form_primes_in_range(1, 1e4, [[2, 1], [4, 1], [6, 1], [8, 1]]),
 is_deeply(linear_form_primes_in_range(1, 1e5, [[2, 1], [4, 1], [6, 1], [8, 1], [10, 1]]), [5415, 12705, 13020, 44370, 82950, 98280]);                # A124410
 is_deeply(linear_form_primes_in_range(1, 1e6, [[2, 1], [4, 1], [6, 1], [8, 1], [10, 1], [12, 1]]), [12705, 13020, 105525, 256410, 966840]);          # A124411
 
-# Edge cases: a sieve prime that is a form value, impossible residues, huge values (Math::GMPz)
+# Edge cases: a sieve prime that is a form value, impossible residues, huge values (> 2^64)
 is_deeply(linear_form_primes_in_range(1, 100, [[1, 0], [1, 1]]), [2]);
 is_deeply(linear_form_primes_in_range(1,   100, [[1,  0], [1,  2], [1, 6]]), brute( 1,  100, [[1,  0], [1,  2], [1, 6]]));
 is_deeply(linear_form_primes_in_range(-50, 50,  [[-3, 7], [2, -1], [5, 4]]), brute(-50, 50,  [[-3, 7], [2, -1], [5, 4]]));
@@ -319,15 +287,14 @@ is_deeply(linear_form_primes_in_range(-50, 50,  [[-3, 7], [2, -1], [5, 4]]), bru
     my $T3 = [[2, "1000000000000000000000000000057"], [4, 1], [6, 5]];
     my $T4 = [map { [$_ * 1_000_000_007, 1] } 1 .. 4];
     my $A  = "1000000000000000000000000000000";
-    my $B  = Math::GMPz->new($A) + 3000;
+    my $B  = addint($A, 3000);
     my $E  = "18446744073709551616";                                                                              # 2^64
 
-    is_deeply([map { "$_" } @{linear_form_primes_in_range(1,  2000, $T1)}],              [map { "$_" } @{brute(1,                   2000, $T1)}]);
-    is_deeply([map { "$_" } @{linear_form_primes_in_range(1,  5000, $T4)}],              [map { "$_" } @{brute(1,                   5000, $T4)}]);
-    is_deeply([map { "$_" } @{linear_form_primes_in_range($A, $B,   [[1, 1], [1, 3]])}], [map { "$_" } @{brute(Math::GMPz->new($A), $B,   [[1, 1], [1, 3]])}]);
-    is_deeply([map { "$_" } @{linear_form_primes_in_range($A, $B,   $T2)}],              [map { "$_" } @{brute(Math::GMPz->new($A), $B,   $T2)}]);
-    is_deeply([map { "$_" } @{linear_form_primes_in_range($E, Math::GMPz->new($E) + 2000, $T3)}],
-              [map { "$_" } @{brute(Math::GMPz->new($E), Math::GMPz->new($E) + 2000, $T3)}]);
+    is_deeply(linear_form_primes_in_range(1,  2000,             $T1),              brute(1,  2000,             $T1));
+    is_deeply(linear_form_primes_in_range(1,  5000,             $T4),              brute(1,  5000,             $T4));
+    is_deeply(linear_form_primes_in_range($A, $B,               [[1, 1], [1, 3]]), brute($A, $B,               [[1, 1], [1, 3]]));
+    is_deeply(linear_form_primes_in_range($A, $B,               $T2),              brute($A, $B,               $T2));
+    is_deeply(linear_form_primes_in_range($E, addint($E, 2000), $T3),              brute($E, addint($E, 2000), $T3));
 }
 
 # 12 forms: the wheel modulus exceeds 2^40 and the table cascade is used
@@ -339,7 +306,7 @@ say "\n=> The least Chernick's \"universal form\" Carmichael number with n prime
 for my $n (3 .. 9) {
     my $v     = $n > 4 ? $n - 4 : 0;                                                        # 2^v | m: substitute m = 2^v * m', which also helps the wheel
     my $terms = [map { [$_ * (1 << $v), 1] } (6, 12, map { 9 * (1 << $_) } 1 .. $n - 2)];
-    say "a($n) = ", Z(find_first($terms)) * (1 << $v);
+    say "a($n) = ", mulint(find_first($terms), 1 << $v);
 }
 
 say "\n=> Smallest number k such that r*k + 1 is prime for all r = 1 to n";
