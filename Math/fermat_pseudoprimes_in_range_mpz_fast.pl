@@ -416,6 +416,7 @@ sub generate_fermat_pseudoprimes ($lo_in, $hi_in, $k_in, $base_in = 2, %opt) {
 
             my $p_min = $primes[$i0];
             Rmpz_root($tmp, $qmax, $rem);
+            Rmpz_fits_ulong_p($tmp) || die "Too large!";
             my $p_max = Rmpz_get_ui($tmp);
             return if $p_min > $p_max;
 
