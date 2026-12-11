@@ -38,8 +38,8 @@
 #
 # 4. Forced Completion & Tail Prime Optimization:
 #    - When few candidates remain in the progression q == m^(-1) (mod L) and
-#      q_max fits within 64 bits, candidates are tested directly using roughness,
-#      Fermat pseudoprimality, and k-almost-prime filters before factoring.
+#      q_max fits within FORCE_BITS bits, candidates are tested directly using
+#      roughness, Fermat pseudoprimality, and k-almost-prime filters before factoring.
 #    - At depth rem == 2 (two primes p < q remaining), q is constrained to an
 #      arithmetic progression modulo L2 (or 2*L2 when L2 is odd). When the step
 #      count is large and D = m*p - 1 is small, candidates are extracted directly
@@ -50,26 +50,26 @@ use strict;
 use warnings;
 no warnings 'recursion';
 
-use Math::GMPz                  qw(:mpz);
-use Math::Prime::Util      0.74 qw(:all);
+use Math::GMPz             qw(:mpz);
+use Math::Prime::Util 0.74 qw(:all);
 use Math::Prime::Util::GMP ();
 
 prime_set_config(bigint => 'Math::GMPz');
 
 use constant {
-    ULONG_MAX   => do { Math::GMPz::Rmpz_fits_ulong_p(Math::GMPz::Rmpz_init_set_str(~0, 10)) ? ~0 : 0xffffffff },
-    FORCE_BITS  => 128,           # Max bit-length of q_max for forced candidate factoring
-    FORCE_COUNT => 16,            # Always factor directly when at most this many candidates remain
-    FORCE_RATIO => 0.75,          # Factor directly when candidates <= ratio * estimated prime loop size
-};
+              ULONG_MAX   => do { Math::GMPz::Rmpz_fits_ulong_p(Math::GMPz::Rmpz_init_set_str(~0, 10)) ? ~0 : 0xffffffff },
+              FORCE_BITS  => 128,     # Max bit-length of q_max for forced candidate factoring
+              FORCE_COUNT => 16,      # Always factor directly when at most this many candidates remain
+              FORCE_RATIO => 0.75,    # Factor directly when candidates <= ratio * estimated prime loop size
+             };
 
-# Return the smallest strong pseudoprime to $base_in >= 2 with exactly $k >= 1
+# Return the smallest strong pseudoprime to $base >= 2 with exactly $k >= 1
 # distinct prime factors as a Math::GMPz object.
 sub smallest_strong_fermat_psp_to_base ($k, $base = 2) {
 
     $base = Math::GMPz::Rmpz_init_set_str("$base", 10);
 
-    die "k must be >= 1\n" if $k < 1;
+    die "k must be >= 1\n"    if $k < 1;
     die "Base must be >= 2\n" if Rmpz_cmp_ui($base, 2) < 0;
 
     # Search state
@@ -88,9 +88,9 @@ sub smallest_strong_fermat_psp_to_base ($k, $base = 2) {
 
     # Reusable scratch registers (partitioned by call depth to prevent aliasing)
     my ($tmp, $tmp2, $tmp3, $cand_start, $cand_q, $cand_n, $cand_n_minus_1) = map { Rmpz_init() } 1 .. 7;
-    my ($rem_mpz, $cls_tmp1, $cls_tmp2, $prime_pow)                          = map { Rmpz_init() } 1 .. 4;
-    my ($tail_lcm, $tail_m, $tail_hi, $tail_lo, $prog_start, $prog_step)     = map { Rmpz_init() } 1 .. 6;
-    my ($emit_n, $scan_exp, $scan_steps, $scan_q, $scan_diff, $g_poly)       = map { Rmpz_init() } 1 .. 6;
+    my ($rem_mpz, $cls_tmp1, $cls_tmp2, $prime_pow)                         = map { Rmpz_init() } 1 .. 4;
+    my ($tail_lcm, $tail_m, $tail_hi, $tail_lo, $prog_start, $prog_step)    = map { Rmpz_init() } 1 .. 6;
+    my ($emit_n, $scan_exp, $scan_steps, $scan_q, $scan_diff, $g_poly)      = map { Rmpz_init() } 1 .. 6;
 
     # ---- Helper closures ----------------------------------------------------
 
@@ -192,24 +192,26 @@ sub smallest_strong_fermat_psp_to_base ($k, $base = 2) {
                     last if defined($limit_uv) && $np > $limit_uv;
                     $wief_checked_uv = $np;
 
-                    my $b_mod_p = Rmpz_fdiv_ui($base, $np);
-                    next if $b_mod_p == 0;
-
                     my $is_wief = 0;
                     if ($np <= 65535) {
-                        $is_wief = (powmod($b_mod_p, $np - 1, $np * $np) == 1) ? 1 : 0;
+                        my $p2       = $np * $np;
+                        my $b_mod_p2 = Rmpz_fdiv_ui($base, $p2);
+                        next if $b_mod_p2 % $np == 0;
+                        $is_wief = (powmod($b_mod_p2, $np - 1, $p2) == 1) ? 1 : 0;
                     }
                     else {
+                        next if Rmpz_divisible_ui_p($base, $np);
                         Rmpz_ui_pow_ui($prime_pow, $np, 2);
                         Rmpz_powm_ui($rem_mpz, $base, $np - 1, $prime_pow);
                         $is_wief = (Rmpz_cmp_ui($rem_mpz, 1) == 0) ? 1 : 0;
                     }
 
                     if ($is_wief) {
-                        my $ord_uv = znorder($b_mod_p, $np);
-                        my $t      = valuation($ord_uv, 2);
-                        my $ord_z  = Rmpz_init_set_ui($ord_uv);
-                        my $exp    = wieferich_exp_uv($np, $ord_uv);
+                        my $b_mod_p = Rmpz_fdiv_ui($base, $np);
+                        my $ord_uv  = znorder($b_mod_p, $np);
+                        my $t       = valuation($ord_uv, 2);
+                        my $ord_z   = Rmpz_init_set_ui($ord_uv);
+                        my $exp     = wieferich_exp_uv($np, $ord_uv);
                         push @wieferich_primes, [$np, $exp, $ord_z, $t] if $exp > 1;
                     }
                 }
@@ -280,17 +282,12 @@ sub smallest_strong_fermat_psp_to_base ($k, $base = 2) {
             }
         }
 
-        # Fast native UV progression walk when all parameters fit in 32-bit unsigned long
+        # Fast native UV progression walk when all parameters fit in unsigned long
         if (   Rmpz_fits_ulong_p($scan_exp)
             && Rmpz_fits_ulong_p($hi)
             && Rmpz_fits_ulong_p($step)) {
 
-            my ($q_uv, $hi_uv, $step_uv, $exp_uv) = (
-                Rmpz_get_ui($start),
-                Rmpz_get_ui($hi),
-                Rmpz_get_ui($step),
-                Rmpz_get_ui($scan_exp),
-            );
+            my ($q_uv, $hi_uv, $step_uv, $exp_uv) = (Rmpz_get_ui($start), Rmpz_get_ui($hi), Rmpz_get_ui($step), Rmpz_get_ui($scan_exp),);
 
             for (; $q_uv <= $hi_uv ; $q_uv += $step_uv) {
                 next if !is_prime($q_uv);
@@ -592,6 +589,7 @@ sub smallest_strong_fermat_psp_to_base ($k, $base = 2) {
                             if (is_rough($q_val, $lo_str)) {
                                 my $pass = 1;
                                 if ($rem > 1) {
+
                                     # Fast Fermat test before factoring cand_q
                                     Rmpz_mul($cand_n, $m, $cand_q);
                                     Rmpz_sub_ui($cand_n_minus_1, $cand_n, 1);
@@ -605,7 +603,7 @@ sub smallest_strong_fermat_psp_to_base ($k, $base = 2) {
 
                                 if ($pass) {
                                     my @factors = ($rem == 1) ? ([$q_val, 1]) : factor_exp($q_val);
-                                    if (@factors == $rem && $factors[0][0] >= $lo_str) {
+                                    if (@factors == $rem) {
                                         my $ok = 1;
                                         Rmpz_mul($cand_n, $m, $cand_q);
                                         Rmpz_sub_ui($cand_n_minus_1, $cand_n, 1);
@@ -613,6 +611,10 @@ sub smallest_strong_fermat_psp_to_base ($k, $base = 2) {
                                             my ($p_str, $exp) = @$prime_exp;
                                             if ($exp != 1) { $ok = 0; last }
                                             Rmpz_set_str($tmp3, "$p_str", 10);
+                                            if (!ref($lo) ? (Rmpz_cmp_ui($tmp3, $lo) < 0) : (Rmpz_cmp($tmp3, $lo) < 0)) {
+                                                $ok = 0;
+                                                last;
+                                            }
                                             if ($m_nontrivial && Rmpz_divisible_p($mbase, $tmp3)) { $ok = 0; last }
                                             if (!class_ok_mpz($tmp3))                             { $ok = 0; last }
                                             Rmpz_powm($rem_mpz, $base, $cand_n_minus_1, $tmp3);
@@ -798,6 +800,7 @@ sub smallest_strong_fermat_psp_to_base ($k, $base = 2) {
     # ---- Main driver --------------------------------------------------------
 
     if ($k == 1) {
+
         # For k = 1, the smallest solution is p^2 for the smallest Wieferich prime p to base b
         my $p   = 2;
         my $p_z = undef;
@@ -807,17 +810,17 @@ sub smallest_strong_fermat_psp_to_base ($k, $base = 2) {
                 my $np = next_prime($p);
                 if (!ref($np) && $np <= ULONG_MAX) {
                     $p = $np;
-                    my $b_mod_p = Rmpz_fdiv_ui($base, $p);
-                    next if $b_mod_p == 0;
-
                     if ($p <= 65535) {
-                        if (powmod($b_mod_p, $p - 1, $p * $p) == 1) {
-                            $best = Rmpz_init();
-                            Rmpz_ui_pow_ui($best, $p, 2);
+                        my $p2       = $p * $p;
+                        my $b_mod_p2 = Rmpz_fdiv_ui($base, $p2);
+                        next if $b_mod_p2 % $p == 0;
+                        if (powmod($b_mod_p2, $p - 1, $p2) == 1) {
+                            $best = Rmpz_init_set_ui($p2);
                             last;
                         }
                     }
                     else {
+                        next if Rmpz_divisible_ui_p($base, $p);
                         Rmpz_ui_pow_ui($prime_pow, $p, 2);
                         Rmpz_powm_ui($rem_mpz, $base, $p - 1, $prime_pow);
                         if (Rmpz_cmp_ui($rem_mpz, 1) == 0) {
@@ -911,7 +914,6 @@ sub smallest_strong_fermat_psp_to_base ($k, $base = 2) {
     return $best;
 }
 
-for my $n (2 .. 22) {
-    my $term = smallest_strong_fermat_psp_to_base($n, $n);
-    say "$n $term";
+for my $n (2 .. 40) {
+    say "$n ", smallest_strong_fermat_psp_to_base($n, $n);
 }
