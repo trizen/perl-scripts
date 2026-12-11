@@ -11,8 +11,8 @@
 # Algorithm Overview
 # ------------------
 # 1. Mathematical Criterion:
-#    For base b = n >= 2, a composite integer m_total = prod_{i=1..n} p_i^{e_i}
-#    with n distinct prime factors (none dividing b) satisfies b^(m_total - 1) == 1
+#    For base b >= 2, a composite integer m_total = prod_{i=1..k} p_i^{e_i}
+#    with k distinct prime factors (none dividing b) satisfies b^(m_total - 1) == 1
 #    (mod m_total) if and only if:
 #      (a) For every prime p | m_total, its multiplicative order z_p = ord_p(b)
 #          divides m_total - 1, so L = lcm_{p|m_total}(z_p) divides m_total - 1
@@ -22,7 +22,7 @@
 #          is the largest exponent such that b^(z_p) == 1 (mod p^e).
 #
 # 2. Geometric Search Windows & Live Bound Tightening:
-#    The search starts at the product of the n smallest primes coprime to b and
+#    The search starts at the product of the k smallest primes coprime to b and
 #    expands the upper bound B geometrically until a solution is found. Whenever
 #    a valid pseudoprime cand <= B is discovered, B is immediately tightened to
 #    cand - 1 so the remainder of the window only looks for strictly smaller hits.
@@ -30,8 +30,8 @@
 # 3. Wieferich Prime-Power Decomposition:
 #    Every solution factors uniquely as wief_part * q, where wief_part is a
 #    product of r distinct Wieferich prime powers w^e (e >= 2) and q is a
-#    squarefree product of c = n - r distinct primes coprime to wief_part and b.
-#    Wieferich primes up to sqrt(B / prefix_{n-1}) are discovered lazily on demand.
+#    squarefree product of c = k - r distinct primes coprime to wief_part and b.
+#    Wieferich primes up to sqrt(B / prefix_{k-1}) are discovered lazily on demand.
 #
 # 4. Lazy Prime Generation & Branch-and-Bound Search:
 #    Eligible primes p (coprime to b, wief_part, and L_0, and satisfying
@@ -157,7 +157,8 @@ sub smallest_fermat_psp_to_base ($num_factors, $base = 2) {
 
                     my $is_wief;
                     if ($np <= 65535) {
-                        $is_wief = (powmod($base_mod_p, $np - 1, $np * $np) == 1);
+                        my $p2 = $np * $np;
+                        $is_wief = (powmod(Rmpz_fdiv_ui($BASE, $p2), $np - 1, $p2) == 1);
                     }
                     else {
                         Rmpz_ui_pow_ui($prime_pow, $np, 2);
@@ -318,7 +319,7 @@ sub smallest_fermat_psp_to_base ($num_factors, $base = 2) {
             return if Rmpz_cmp($first_q, $qmax) > 0;
 
             # Handle q = 2 separately when base is odd, then step through odd candidates q >= 3.
-            if (Rmpz_cmp_ui($first_q, 2) == 0 && Rmpz_cmp_ui($qmin, 2) <= 0) {
+            if ((Rmpz_cmp_ui($wief_lcm, 1) == 0 || Rmpz_cmp_ui($first_q, 2) == 0) && Rmpz_cmp_ui($qmin, 2) <= 0) {
                 if (!Rmpz_divisible_ui_p($BASE, 2) && !Rmpz_divisible_ui_p($wief_part, 2)) {
                     Rmpz_mul_ui($cand_n, $wief_part, 2);
                     record_solution($cand_n);
@@ -764,13 +765,13 @@ sub smallest_fermat_psp_to_base ($num_factors, $base = 2) {
     while (!defined $best_solution) {
         Rmpz_set($upper_bound, $win_high);
 
-        # Any Wieferich prime factor w^e (e >= 2) must satisfy w^2 * min_coprime_primorial[n - 1] <= B.
+        # Any Wieferich prime factor w^e (e >= 2) must satisfy w^2 * min_coprime_primorial[k - 1] <= B.
         Rmpz_fdiv_q($wief_limit, $upper_bound, $min_coprime_primorial[$num_factors - 1]);
         Rmpz_sqrt($wief_limit, $wief_limit);
         extend_wieferich_cache($wief_limit);
 
-        # Case 1: Squarefree candidates (r = 0 Wieferich prime powers).
-        search_with_wieferich_base($win_low, $one, $one, 0);
+        # Case 1: Squarefree candidates (r = 0 Wieferich prime powers; requires k >= 2).
+        search_with_wieferich_base($win_low, $one, $one, 0) if $num_factors >= 2;
 
         # Case 2: Candidates divisible by one or more Wieferich prime powers w^e (e >= 2).
         my @wief_combos = ([$one, $one, 0]);
