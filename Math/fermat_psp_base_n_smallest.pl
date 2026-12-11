@@ -67,11 +67,11 @@ prime_set_config(bigint => 'Math::GMPz');
 
 # C unsigned long is 32-bit on 32-bit platforms and on 64-bit Windows (LLP64).
 use constant {
-    ULONG_MAX        => do { Math::GMPz::Rmpz_fits_ulong_p(Math::GMPz::Rmpz_init_set_str(~0, 10)) ? ~0 : 0xffffffff },
-    FORCE_MAX_BITS   => 128,
-    FORCE_MIN_COUNT  => 16,
-    FORCE_COST_RATIO => 0.75,
-};
+              ULONG_MAX        => do { Math::GMPz::Rmpz_fits_ulong_p(Math::GMPz::Rmpz_init_set_str(~0, 10)) ? ~0 : 0xffffffff },
+              FORCE_MAX_BITS   => 128,
+              FORCE_MIN_COUNT  => 16,
+              FORCE_COST_RATIO => 0.75,
+             };
 
 sub smallest_fermat_psp_to_base ($num_factors, $base = 2) {
 
@@ -88,10 +88,10 @@ sub smallest_fermat_psp_to_base ($num_factors, $base = 2) {
     my $wief_scanned_mpz = undef;
 
     # Pre-allocated GMP scratch registers shared across helper routines.
-    my ($tmp, $tmp2, $tmp3, $rem_mpz, $prime_pow)         = map { Rmpz_init() } 1 .. 5;
-    my ($cand_q, $cand_n, $cand_n_minus_1, $powb_minus_1) = map { Rmpz_init() } 1 .. 4;
-    my ($first_q, $step_q, $high_q, $low_q)               = map { Rmpz_init() } 1 .. 4;
-    my ($child_m, $child_lcm)                             = map { Rmpz_init() } 1 .. 2;
+    my ($tmp, $tmp2, $tmp3, $rem_mpz, $prime_pow, $exp_d_mpz) = map { Rmpz_init() } 1 .. 6;
+    my ($cand_q, $cand_n, $cand_n_minus_1, $powb_minus_1)     = map { Rmpz_init() } 1 .. 4;
+    my ($first_q, $step_q, $high_q, $low_q)                   = map { Rmpz_init() } 1 .. 4;
+    my ($child_m, $child_lcm)                                 = map { Rmpz_init() } 1 .. 2;
 
     # Record a valid pseudoprime and tighten the active search ceiling to best - 1.
     my sub record_solution ($cand) {
@@ -202,10 +202,7 @@ sub smallest_fermat_psp_to_base ($num_factors, $base = 2) {
             Rmpz_sub_ui($tmp, $wief_scanned_mpz, 1);
             Rmpz_powm($rem_mpz, $BASE, $tmp, $prime_pow);
             if (Rmpz_cmp_ui($rem_mpz, 1) == 0) {
-                my $order_str = Math::Prime::Util::GMP::znorder(
-                    Rmpz_get_str($BASE, 10),
-                    Rmpz_get_str($wief_scanned_mpz, 10)
-                );
+                my $order_str = Math::Prime::Util::GMP::znorder(Rmpz_get_str($BASE, 10), Rmpz_get_str($wief_scanned_mpz, 10));
                 my $order_mpz = Rmpz_init_set_str($order_str, 10);
                 my $max_exp   = max_wieferich_exp_mpz($wief_scanned_mpz, $order_mpz);
                 push @wieferich_primes, [Rmpz_init_set($wief_scanned_mpz), $max_exp, $order_mpz]
@@ -221,12 +218,12 @@ sub smallest_fermat_psp_to_base ($num_factors, $base = 2) {
         Rmpz_fdiv_q($tmp2, $tmp2, $step_q);
         my $num_steps = Rmpz_fits_ulong_p($tmp2) ? Rmpz_get_ui($tmp2) + 1 : ULONG_MAX;
 
-        Rmpz_sub_ui($tmp, $mult, 1);    # D = mult - 1
+        Rmpz_sub_ui($exp_d_mpz, $mult, 1);    # D = mult - 1
 
         # When many candidates remain and G = b^D - 1 is at most 192 bits,
         # factor b^D - 1 directly because b^(mult*q - 1) == 1 (mod q) <=> q | b^D - 1.
-        if ($num_steps >= 16 && Rmpz_sizeinbase($tmp, 2) <= 22) {
-            my $exp_d = Rmpz_get_ui($tmp);
+        if ($num_steps >= 16 && Rmpz_sizeinbase($exp_d_mpz, 2) <= 22) {
+            my $exp_d = Rmpz_get_ui($exp_d_mpz);
             if ($num_steps > 8 + $exp_d / 30 && $exp_d * (Rmpz_sizeinbase($BASE, 2) - 1) <= 192) {
                 Rmpz_pow_ui($powb_minus_1, $BASE, $exp_d);
                 Rmpz_sub_ui($powb_minus_1, $powb_minus_1, 1);
@@ -255,11 +252,11 @@ sub smallest_fermat_psp_to_base ($num_factors, $base = 2) {
         }
 
         # Fast native 32-bit UV walk when bounds fit in unsigned long.
-        if (   Rmpz_fits_ulong_p($tmp)
+        if (   Rmpz_fits_ulong_p($exp_d_mpz)
             && Rmpz_fits_ulong_p($max_q)
             && Rmpz_fits_ulong_p($step_q)) {
             my ($q_uv, $max_uv, $step_uv, $exp_uv) =
-              (Rmpz_get_ui($start_q), Rmpz_get_ui($max_q), Rmpz_get_ui($step_q), Rmpz_get_ui($tmp));
+              (Rmpz_get_ui($start_q), Rmpz_get_ui($max_q), Rmpz_get_ui($step_q), Rmpz_get_ui($exp_d_mpz));
 
             for (; $q_uv <= $max_uv ; $q_uv += $step_uv) {
                 next if !is_prime($q_uv);
@@ -277,7 +274,7 @@ sub smallest_fermat_psp_to_base ($num_factors, $base = 2) {
         Rmpz_set($cand_q, $start_q);
         for (; Rmpz_cmp($cand_q, $max_q) <= 0 ; Rmpz_add($cand_q, $cand_q, $step_q)) {
             next if !mpz_is_prime($cand_q);
-            Rmpz_powm($rem_mpz, $BASE, $tmp, $cand_q);
+            Rmpz_powm($rem_mpz, $BASE, $exp_d_mpz, $cand_q);
             next if Rmpz_cmp_ui($rem_mpz, 1) != 0;
             next if $has_wief_part && Rmpz_divisible_p($wief_part, $cand_q);
             Rmpz_mul($cand_n, $mult, $cand_q);
@@ -380,8 +377,8 @@ sub smallest_fermat_psp_to_base ($num_factors, $base = 2) {
                         next if Rmpz_divisible_ui_p($BASE, $cur_prime_uv);
                         next
                           if $has_wief_part
-                          && ( Rmpz_divisible_ui_p($wief_part, $cur_prime_uv)
-                            || Rmpz_divisible_ui_p($wief_lcm, $cur_prime_uv));
+                          && (   Rmpz_divisible_ui_p($wief_part, $cur_prime_uv)
+                              || Rmpz_divisible_ui_p($wief_lcm, $cur_prime_uv));
 
                         my $base_mod_p = Rmpz_fdiv_ui($BASE, $cur_prime_uv);
                         my $order_uv   = znorder($base_mod_p, $cur_prime_uv);
@@ -424,10 +421,7 @@ sub smallest_fermat_psp_to_base ($num_factors, $base = 2) {
                   if $has_wief_part
                   && (Rmpz_divisible_p($wief_part, $cur_prime_mpz) || Rmpz_divisible_p($wief_lcm, $cur_prime_mpz));
 
-                my $order_str = Math::Prime::Util::GMP::znorder(
-                    Rmpz_get_str($BASE, 10),
-                    Rmpz_get_str($cur_prime_mpz, 10)
-                );
+                my $order_str = Math::Prime::Util::GMP::znorder(Rmpz_get_str($BASE, 10), Rmpz_get_str($cur_prime_mpz, 10));
                 my $order_mpz = Rmpz_init_set_str($order_str, 10);
 
                 Rmpz_add_ui($tmp, $order_mpz, 1);
@@ -819,23 +813,6 @@ sub smallest_fermat_psp_to_base ($num_factors, $base = 2) {
     return $best_solution;
 }
 
-for my $n (2 .. 16) {
-    say "A271874($n) = ", smallest_fermat_psp_to_base($n, $n);
+for my $n (2 .. 40) {
+    say "$n ", smallest_fermat_psp_to_base($n, $n);
 }
-
-__END__
-A271874(2) = 341
-A271874(3) = 286
-A271874(4) = 11305
-A271874(5) = 2203201
-A271874(6) = 12306385
-A271874(7) = 9073150801
-A271874(8) = 3958035081
-A271874(9) = 2539184851126
-A271874(10) = 152064312120721
-A271874(11) = 10963650080564545
-A271874(12) = 378958695265110961
-A271874(13) = 1035551157050957605345
-A271874(14) = 57044715596229144811105
-A271874(15) = 6149883077429715389052001
-A271874(16) = 426634466310819456228926101
