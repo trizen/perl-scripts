@@ -56,8 +56,8 @@ use constant {
               PACK_SHIFT       => HAS_64BIT ? 3                                   : 2,
               MAX_TABLE_PERIOD => 1 << 23,                                                        # 1 MB bit-table ceiling
               MAX_TABLES       => 32,
-              RADIX_BITS       => HAS_64BIT ? 48                    : 0,
-              RADIX_MASK       => HAS_64BIT ? oct('0xFFFFFFFFFFFF') : 0,                          # 2^48 - 1 without 32-bit shift overflow
+              RADIX_BITS       => HAS_64BIT ? 48              : 0,
+              RADIX_MASK       => HAS_64BIT ? ((1 << 48) - 1) : 0,                                # 2^48 - 1
               RADIX_STR        => '281474976710656',                                              # 2^48
               CHUNK_RESIDUES   => 65_536,                                                         # Residues unpacked per batch
               TINY_RANGE_WIDTH => 24,
