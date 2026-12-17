@@ -29,12 +29,12 @@ use Math::Prime::Util 0.74 qw(:all);
 # ---------------------------------------------------------------------------
 
 use constant {
-              HAS_64BIT_GMP  => ((($Config{longsize} // 4) >= 8 && (eval { Math::GMPz::GMP_LIMB_BITS() } // 32) >= 64) ? 1 : 0),
-              SIEVE_CAP      => 150_000_000,    # Upper bound for the precomputed prime list
-              D_METHOD_LIMIT => 1_500_000,      # Use the divisor tail solver when m is this small
-              NARROW_SPAN    => 100_000_000,    # Use the direct CRT wheel for short intervals
-              MIN_CANDIDATE  => 5865,           # 3 * 5 * 17 * 23 (smallest product of 4 valid primes)
-             };
+    HAS_64BIT_GMP  => ((($Config{longsize} // 4) >= 8 && (eval { Math::GMPz::GMP_LIMB_BITS() } // 32) >= 64) ? 1 : 0),
+    SIEVE_CAP      => 150_000_000,   # Upper bound for the precomputed prime list
+    D_METHOD_LIMIT => 1_500_000,     # Use the divisor tail solver when m is this small
+    NARROW_SPAN    => 100_000_000,   # Use the direct CRT wheel for short intervals
+    MIN_CANDIDATE  => 5865,          # 3 * 5 * 17 * 23 (smallest product of 4 valid primes)
+};
 
 sub parse_big_int ($str) {
     die "Invalid integer '$str'\n" if !defined($str);
@@ -164,11 +164,10 @@ sub init_tables () {
 # mod 3 or mod 5, c == 0 mod p is rejected too: such a p cannot divide a
 # Carmichael number here, since p-1 would then share a factor with 15.
 sub quad_sieve_ok ($c_mpz) {
-    return
-         vec($TAB1, Rmpz_fdiv_ui($c_mpz, $MOD1), 1)
-      && vec($TAB2, Rmpz_fdiv_ui($c_mpz, $MOD2), 1)
-      && vec($TAB3, Rmpz_fdiv_ui($c_mpz, $MOD3), 1)
-      && vec($TAB4, Rmpz_fdiv_ui($c_mpz, $MOD4), 1);
+    return vec($TAB1, Rmpz_fdiv_ui($c_mpz, $MOD1), 1)
+        && vec($TAB2, Rmpz_fdiv_ui($c_mpz, $MOD2), 1)
+        && vec($TAB3, Rmpz_fdiv_ui($c_mpz, $MOD3), 1)
+        && vec($TAB4, Rmpz_fdiv_ui($c_mpz, $MOD4), 1);
 }
 
 # Verify c-4, c-2, c+2, c+4 are all prime (after the combined wheel sieve).
@@ -280,11 +279,11 @@ sub solve_narrow_range ($A, $B, $req_k = undef, $verbose = 0) {
         }
 
         $wheel_cache = {
-                        mod   => $mod,
-                        res   => \@res,
-                        t_mod => $t_mod,
-                        t_tab => pack('b*', $combined),
-                       };
+            mod   => $mod,
+            res   => \@res,
+            t_mod => $t_mod,
+            t_tab => pack('b*', $combined),
+        };
     }
 
     my ($W, $res_ref, $TM, $TTAB) = @{$wheel_cache}{qw(mod res t_mod t_tab)};
@@ -331,7 +330,7 @@ sub solve_narrow_range ($A, $B, $req_k = undef, $verbose = 0) {
             Rmpz_mul_ui($c_cur, $m_cur, 60);
             Rmpz_add_ui($c_cur, $c_cur, 45);
 
-            if (   vec($TAB3, Rmpz_fdiv_ui($c_cur, $MOD3), 1)
+            if (vec($TAB3, Rmpz_fdiv_ui($c_cur, $MOD3), 1)
                 && vec($TAB4, Rmpz_fdiv_ui($c_cur, $MOD4), 1)
                 && check_quad_primes($c_cur)
                 && is_carmichael_mpz($c_cur, $req_k)) {
@@ -360,7 +359,7 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
     my $force_bits  = parse_nonnegative_native('--force-bits',  $opt{force_bits}  // 80);
     my $force_count = parse_nonnegative_native('--force-count', $opt{force_count} // 16);
     my $force_ratio = $opt{force_ratio} // 0.75;
-    my $step_div    = parse_nonnegative_native('--step-div', $opt{step_div} // 64);
+    my $step_div    = parse_nonnegative_native('--step-div',    $opt{step_div}    // 64);
     my $req_k       = defined($opt{k}) ? parse_nonnegative_native('--k', $opt{k}) : undef;
     my $verbose     = $opt{verbose} // 0;
 
@@ -397,7 +396,11 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
     init_tables();
 
     # Build prefix products of smallest valid primes: p1=3, p2=5, p3=17, p4=23, ...
-    my @prefix = (Rmpz_init_set_ui(1), Rmpz_init_set_ui(3), Rmpz_init_set_ui(15),);
+    my @prefix = (
+        Rmpz_init_set_ui(1),
+        Rmpz_init_set_ui(3),
+        Rmpz_init_set_ui(15),
+    );
     my $cand_p = 13;
     while (1) {
         $cand_p = next_valid_prime($cand_p);
@@ -425,8 +428,7 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
         }
     }
 
-    my $sieve_max =
-      Rmpz_cmp_ui($sieve_limit, SIEVE_CAP) > 0
+    my $sieve_max = Rmpz_cmp_ui($sieve_limit, SIEVE_CAP) > 0
       ? SIEVE_CAP
       : Rmpz_get_ui($sieve_limit);
 
@@ -434,8 +436,7 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
     my @P;
     forprimes {
         push @P, $_ if ($_ % 3 == 2) && ($_ % 5 != 1);
-    }
-    17, $sieve_max;
+    } 17, $sieve_max;
 
     my @results;
     my $NULL     = $Math::GMPz::NULL;
@@ -444,8 +445,8 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
     my ($visited_nodes, $tail_nodes, $tail_primes, $forced_nodes, $factorizations, $carmichael_hits) = (0) x 6;
 
     # Shared scratch GMP integers
-    my ($F, $T, $T2, $T3, $Q, $N1, $N, $L3) = map { Rmpz_init() } 1 .. 8;
-    my ($L2, $M2, $H, $LO, $M2M1, $TT, $NN) = map { Rmpz_init() } 1 .. 7;
+    my ($F,  $T,  $T2, $T3, $Q,    $N1, $N,  $L3) = map { Rmpz_init() } 1 .. 8;
+    my ($L2, $M2, $H,  $LO, $M2M1, $TT, $NN)      = map { Rmpz_init() } 1 .. 7;
 
     for my $k ($k_min .. $k_max) {
         my @M  = map { Rmpz_init() } 0 .. $k;
@@ -477,10 +478,8 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
             if ($hi_fits) {
                 $hi = Rmpz_get_ui($T);
             }
-            elsif (   $rem == 2
-                   && Rmpz_fits_ulong_p($m)
+            elsif ($rem == 2 && Rmpz_fits_ulong_p($m)
                    && Rmpz_get_ui($m) <= D_METHOD_LIMIT) {
-
                 # In the divisor tail method p-1 divides (m-1)(m+d),
                 # with d < m, hence p <= 2*m^2.  This is a safe upper bound
                 # even when sqrt(B/m) itself does not fit in an unsigned long.
@@ -560,7 +559,7 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
                                 if (is_rough($qs, $lo_prime) && is_almost_prime($rem, $qs)) {
                                     my @f = factor_exp($qs);
                                     if (@f == $rem) {
-                                        my $ok           = 1;
+                                        my $ok = 1;
                                         my $first_factor = $f[0][0];
                                         Rmpz_set_str($T3, "$first_factor", 10);
                                         $ok = 0 if Rmpz_cmp_ui($T3, $lo_prime) < 0;
@@ -633,8 +632,7 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
                                 }
                             }
                         }
-                    }
-                    $start, $hi;
+                    } $start, $hi;
                 }
                 return;
             }
@@ -815,7 +813,12 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
                 }
 
                 if ($native) {
-                    my ($tn, $hn, $ln, $mn) = (Rmpz_get_ui($TT), Rmpz_get_ui($H), Rmpz_get_ui($L2), Rmpz_get_ui($M2M1),);
+                    my ($tn, $hn, $ln, $mn) = (
+                        Rmpz_get_ui($TT),
+                        Rmpz_get_ui($H),
+                        Rmpz_get_ui($L2),
+                        Rmpz_get_ui($M2M1),
+                    );
                     for (; $tn <= $hn ; $tn += $ln) {
                         next if ($tn % 5 == 1) || ($mn % ($tn - 1) != 0);
                         Rmpz_mul_ui($NN, $M2, $tn);
@@ -861,8 +864,7 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
                 my $start = ($i0 < @P ? $sieve_max : $lo_prime - 1) + 1;
                 forprimes {
                     $process_tail_p->($_) if ($_ % 3 == 2) && ($_ % 5 != 1);
-                }
-                $start, $hi;
+                } $start, $hi;
             }
         };
 
@@ -873,8 +875,7 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
 
     if ($verbose) {
         printf STDERR "k=%d..%d, sieve=%d, nodes=%d, tails=%d, tail_primes=%d, forced=%d, factorizations=%d, carmichael_hits=%d, results=%d, time=%.3f s\n",
-          $k_min, $k_max, $sieve_max, $visited_nodes, $tail_nodes, $tail_primes, $forced_nodes, $factorizations, $carmichael_hits, scalar(@results),
-          time() - $started;
+          $k_min, $k_max, $sieve_max, $visited_nodes, $tail_nodes, $tail_primes, $forced_nodes, $factorizations, $carmichael_hits, scalar(@results), time() - $started;
     }
 
     return \@results;
@@ -916,15 +917,14 @@ my $verbose     = 0;
 my $help        = 0;
 
 GetOptions(
-           'k=s'           => \$k_opt,
-           'force-bits=s'  => \$force_bits,
-           'force-count=s' => \$force_count,
-           'force-ratio=s' => \$force_ratio,
-           'step-div=s'    => \$step_div,
-           'verbose!'      => \$verbose,
-           'help|h'        => \$help,
-          )
-  or die "Try --help for usage.\n";
+    'k=s'           => \$k_opt,
+    'force-bits=s'  => \$force_bits,
+    'force-count=s' => \$force_count,
+    'force-ratio=s' => \$force_ratio,
+    'step-div=s'    => \$step_div,
+    'verbose!'      => \$verbose,
+    'help|h'        => \$help,
+) or die "Try --help for usage.\n";
 
 if ($help) {
     usage();
@@ -933,17 +933,17 @@ if ($help) {
 
 if (!@ARGV) {
     my @known = qw(
-      2162047771099460687745
-      5907293897507586869186248712967265665
-      16030898110905504682398158954397323265
-      194283294739242674882232293606657572545
-      390585702088805803805883310564419251745
-      438951379105828901832409284979904063745
-      6128381514199960044103804583091256001985
-      22641955615218380340306968199690143537985
-      23964315547457326471147890094777878767745
-      40717010217457082342313879433358234054145
-      74304924978979692503805526321353400004865
+        2162047771099460687745
+        5907293897507586869186248712967265665
+        16030898110905504682398158954397323265
+        194283294739242674882232293606657572545
+        390585702088805803805883310564419251745
+        438951379105828901832409284979904063745
+        6128381514199960044103804583091256001985
+        22641955615218380340306968199690143537985
+        23964315547457326471147890094777878767745
+        40717010217457082342313879433358234054145
+        74304924978979692503805526321353400004865
     );
 
     for my $c (@known) {
@@ -964,13 +964,13 @@ else {
     my ($A, $B, $k_pos) = @ARGV;
     my $k = $k_pos // $k_opt;
     my $res = find_carmichael_prime_quads(
-                                          $A, $B,
-                                          k           => $k,
-                                          force_bits  => $force_bits,
-                                          force_count => $force_count,
-                                          force_ratio => $force_ratio,
-                                          step_div    => $step_div,
-                                          verbose     => $verbose,
-                                         );
+        $A, $B,
+        k           => $k,
+        force_bits  => $force_bits,
+        force_count => $force_count,
+        force_ratio => $force_ratio,
+        step_div    => $step_div,
+        verbose     => $verbose,
+    );
     say z_string($_) for @$res;
 }
