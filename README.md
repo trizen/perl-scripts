@@ -721,6 +721,7 @@ A nice collection of day-to-day Perl scripts.
     * [Carmichael numbers in range mpz fast](./Math/carmichael_numbers_in_range_mpz_fast.pl)
     * [Carmichael numbers in range with lehmer index gt2](./Math/carmichael_numbers_in_range_with_lehmer_index_gt2.pl)
     * [Carmichael numbers quad primes in range](./Math/carmichael_numbers_quad_primes_in_range.pl)
+    * [Carmichael numbers quad primes in range with k prime factors](./Math/carmichael_numbers_quad_primes_in_range_with_k_prime_factors.pl)
     * [Carmichael numbers random](./Math/carmichael_numbers_random.pl)
     * [Carmichael strong fermat pseudoprimes in range](./Math/carmichael_strong_fermat_pseudoprimes_in_range.pl)
     * [Carmichael strong fermat pseudoprimes in range mpz](./Math/carmichael_strong_fermat_pseudoprimes_in_range_mpz.pl)
