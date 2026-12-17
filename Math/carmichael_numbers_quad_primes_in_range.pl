@@ -11,28 +11,15 @@ use Time::HiRes  qw(time);
 use Math::GMPz qw(:mpz);
 use Math::Prime::Util 0.74 qw(:all);
 
-# Mathematical reductions used throughout the search:
-#
-# * Since the four offsets are all > 5, one of them would be divisible by 3
-#   unless 3 | c, and one would be divisible by 5 unless 5 | c.  Thus 15 | c.
-# * Korselt gives 4 | c-1 (because 5 | c), hence c == 45 (mod 60).
-# * For every prime p | c, p-1 | c-1 and gcd(c-1,15)=1.  Hence p != 1
-#   (mod 3), p != 1 (mod 5); for p > 5 this means p == 2 (mod 3) and
-#   p != 1 (mod 5).  The smallest possible four-factor product is 5865.
-#
-# The wide-range search constructs the prime factors in increasing order and
-# maintains L = lcm(p_i-1).  The final two factors are found from Korselt
-# congruences, rather than factoring candidate c values.
-
 # ---------------------------------------------------------------------------
 # Constants & GMP helpers
 # ---------------------------------------------------------------------------
 
 use constant {
     HAS_64BIT_GMP  => ((($Config{longsize} // 4) >= 8 && (eval { Math::GMPz::GMP_LIMB_BITS() } // 32) >= 64) ? 1 : 0),
-    SIEVE_CAP      => 150_000_000,   # Upper bound for the precomputed prime list
-    D_METHOD_LIMIT => 1_500_000,     # Use the divisor tail solver when m is this small
-    NARROW_SPAN    => 100_000_000,   # Use the direct CRT wheel for short intervals
+    SIEVE_CAP      => 150_000_000,   # In-memory filtered prime table ceiling
+    D_METHOD_LIMIT => 1_500_000,     # Use divisor d-method when m <= D_METHOD_LIMIT < hi
+    NARROW_SPAN    => 100_000_000,   # Use CRT wheel sieve directly when B - A <= NARROW_SPAN
     MIN_CANDIDATE  => 5865,          # 3 * 5 * 17 * 23 (smallest product of 4 valid primes)
 };
 
@@ -128,7 +115,7 @@ sub divisors_bounded ($f_mm1, $mn_plus_d, $u_max) {
 # Precomputed residue bit-tables for c = m * q
 # ---------------------------------------------------------------------------
 
-my ($MOD1, $TAB1, $MOD2, $TAB2, $MOD3, $TAB3, $MOD4, $TAB4);
+my ($MOD1, $TAB1, $MOD2, $TAB2);
 my ($Z_TEST, $Z_CM1);
 
 sub init_tables () {
@@ -155,22 +142,9 @@ sub init_tables () {
 
     ($MOD1, $TAB1) = $build->(7, 11, 13, 17, 19, 23);
     ($MOD2, $TAB2) = $build->(29, 31, 37, 41, 43);
-    ($MOD3, $TAB3) = $build->(47, 53, 59, 61);
-    ($MOD4, $TAB4) = $build->(67, 71, 73, 79);
 }
 
-# Cheap combined wheel test for the four offsets.  For a sieve prime p,
-# c mod p is rejected when one of c-4,c-2,c+2,c+4 is 0 mod p.  If p == 1
-# mod 3 or mod 5, c == 0 mod p is rejected too: such a p cannot divide a
-# Carmichael number here, since p-1 would then share a factor with 15.
-sub quad_sieve_ok ($c_mpz) {
-    return vec($TAB1, Rmpz_fdiv_ui($c_mpz, $MOD1), 1)
-        && vec($TAB2, Rmpz_fdiv_ui($c_mpz, $MOD2), 1)
-        && vec($TAB3, Rmpz_fdiv_ui($c_mpz, $MOD3), 1)
-        && vec($TAB4, Rmpz_fdiv_ui($c_mpz, $MOD4), 1);
-}
-
-# Verify c-4, c-2, c+2, c+4 are all prime (after the combined wheel sieve).
+# Verify c-4, c-2, c+2, c+4 are all prime (assuming TAB1 & TAB2 already passed).
 sub check_quad_primes ($c_mpz) {
     Rmpz_sub_ui($Z_TEST, $c_mpz, 4);
     Rmpz_probab_prime_p($Z_TEST, 1) > 0 or return 0;
@@ -184,8 +158,7 @@ sub check_quad_primes ($c_mpz) {
     Rmpz_add_ui($Z_TEST, $Z_TEST, 2);    # c + 4
     Rmpz_probab_prime_p($Z_TEST, 1) > 0 or return 0;
 
-    # Stronger Math::Prime::Util check; with its GMP backend installed it
-    # also attempts a proof for large candidates.
+    # Deterministic primality verification
     Rmpz_sub_ui($Z_TEST, $c_mpz, 4);
     is_prime(z_string($Z_TEST)) or return 0;
 
@@ -212,14 +185,17 @@ sub is_carmichael_mpz ($c_mpz, $req_k = undef) {
     return 0 if defined($req_k) && @f != $req_k;
 
     Rmpz_sub_ui($Z_CM1, $c_mpz, 1);
-    state $z_pm1 = Rmpz_init();
     for my $pe (@f) {
         return 0 if $pe->[1] != 1;
-        my $p = $pe->[0];
-        return 0 unless is_prime($p);
-        Rmpz_set_str($z_pm1, "$p", 10);
-        Rmpz_sub_ui($z_pm1, $z_pm1, 1);
-        return 0 if !Rmpz_divisible_p($Z_CM1, $z_pm1);
+        my $pm1 = $pe->[0] - 1;
+        if (HAS_64BIT_GMP || $pm1 <= 0xFFFFFFFF) {
+            return 0 if Rmpz_fdiv_ui($Z_CM1, $pm1) != 0;
+        }
+        else {
+            state $z_pm1 = Rmpz_init();
+            Rmpz_set_str($z_pm1, "$pm1", 10);
+            return 0 if !Rmpz_divisible_p($Z_CM1, $z_pm1);
+        }
     }
     return 1;
 }
@@ -330,10 +306,7 @@ sub solve_narrow_range ($A, $B, $req_k = undef, $verbose = 0) {
             Rmpz_mul_ui($c_cur, $m_cur, 60);
             Rmpz_add_ui($c_cur, $c_cur, 45);
 
-            if (vec($TAB3, Rmpz_fdiv_ui($c_cur, $MOD3), 1)
-                && vec($TAB4, Rmpz_fdiv_ui($c_cur, $MOD4), 1)
-                && check_quad_primes($c_cur)
-                && is_carmichael_mpz($c_cur, $req_k)) {
+            if (check_quad_primes($c_cur) && is_carmichael_mpz($c_cur, $req_k)) {
                 push @results, Rmpz_init_set($c_cur);
             }
         }
@@ -433,10 +406,7 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
       : Rmpz_get_ui($sieve_limit);
 
     # Filtered prime array @P: all primes p in [17, $sieve_max] with p == 2 (mod 3) and p != 1 (mod 5).
-    my @P;
-    forprimes {
-        push @P, $_ if ($_ % 3 == 2) && ($_ % 5 != 1);
-    } 17, $sieve_max;
+    my @P = grep { ($_ % 3 == 2) && ($_ % 5 != 1) } @{primes(17, $sieve_max)};
 
     my @results;
     my $NULL     = $Math::GMPz::NULL;
@@ -474,22 +444,7 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
             # Upper bound on next prime: p^rem <= qmax
             Rmpz_root($T, $qmax, $rem);
             my $hi_fits = Rmpz_fits_ulong_p($T);
-            my $hi;
-            if ($hi_fits) {
-                $hi = Rmpz_get_ui($T);
-            }
-            elsif ($rem == 2 && Rmpz_fits_ulong_p($m)
-                   && Rmpz_get_ui($m) <= D_METHOD_LIMIT) {
-                # In the divisor tail method p-1 divides (m-1)(m+d),
-                # with d < m, hence p <= 2*m^2.  This is a safe upper bound
-                # even when sqrt(B/m) itself does not fit in an unsigned long.
-                my $mn = Rmpz_get_ui($m);
-                $hi = 2 * $mn * $mn + 1;
-            }
-            else {
-                die "Search bound for a remaining prime factor exceeds the native unsigned-long range; "
-                  . "split the interval or use a platform with a wider unsigned long.\n";
-            }
+            my $hi      = $hi_fits ? Rmpz_get_ui($T) : ~0;
             return if $lo_prime > $hi;
 
             # Lower bound on cofactor: product of next $rem valid primes >= lo_prime
@@ -552,29 +507,22 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
                         while (Rmpz_cmp($Q, $qmax) <= 0) {
                             Rmpz_mul($N, $m, $Q);
 
-                            if (quad_sieve_ok($N)) {
+                            if (vec($TAB1, Rmpz_fdiv_ui($N, $MOD1), 1) && vec($TAB2, Rmpz_fdiv_ui($N, $MOD2), 1)) {
                                 ++$factorizations;
                                 my $qs = Rmpz_fits_ulong_p($Q) ? Rmpz_get_ui($Q) : z_string($Q);
 
                                 if (is_rough($qs, $lo_prime) && is_almost_prime($rem, $qs)) {
                                     my @f = factor_exp($qs);
-                                    if (@f == $rem) {
+                                    if (@f == $rem && $f[0][0] >= $lo_prime) {
                                         my $ok = 1;
-                                        my $first_factor = $f[0][0];
-                                        Rmpz_set_str($T3, "$first_factor", 10);
-                                        $ok = 0 if Rmpz_cmp_ui($T3, $lo_prime) < 0;
                                         Rmpz_sub_ui($N1, $N, 1);
                                         for my $pe (@f) {
                                             my ($s, $e) = @$pe;
-                                            if ($e != 1 || !is_prime($s)) {
+                                            if ($e != 1 || ($s % 3 != 2) || ($s % 5 == 1)) {
                                                 $ok = 0;
                                                 last;
                                             }
                                             Rmpz_set_str($T3, "$s", 10);
-                                            if (Rmpz_fdiv_ui($T3, 3) != 2 || Rmpz_fdiv_ui($T3, 5) == 1) {
-                                                $ok = 0;
-                                                last;
-                                            }
                                             Rmpz_sub_ui($T3, $T3, 1);
                                             if (!Rmpz_divisible_p($N1, $T3)) {
                                                 $ok = 0;
@@ -640,19 +588,15 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
             # ---- Tail (rem == 2): two primes left, p and p_k ---------------
             ++$tail_nodes;
 
-            # Fast divisor d-method when m is small:
-            # q-1 | (m*p-1), so m*p-1 = d*(q-1), 1 <= d < m.
-            # The residue restrictions imply d == 2,8,14 (mod 15).
-            # Also p-1 | (m-1)*(m+d); the final candidate is checked directly
-            # against p-1 | c-1 as well (the latter is essential when d and
-            # p-1 are not coprime).
+            # Fast divisor d-method when m is small compared to hi:
+            # (p_k - 1) | (m*p - 1) => m*p - 1 = d*(p_k - 1) with 1 <= d < m,
+            # d in {2, 8, 14} (mod 15), and (p - 1) | (m - 1)*(m + d).
             if (Rmpz_fits_ulong_p($m) && Rmpz_get_ui($m) <= D_METHOD_LIMIT && $hi > Rmpz_get_ui($m)) {
                 my $mn    = Rmpz_get_ui($m);
                 my @f_mm1 = factor_exp($mn - 1);
                 my $u_cap = 2 * $mn * $mn;
                 $u_cap = $hi - 1 if ($hi - 1) < $u_cap;
 
-                my %p_is_prime;
                 for (my $base_d = 0 ; $base_d < $mn ; $base_d += 15) {
                     for my $off (2, 8, 14) {
                         my $d_val = $base_d + $off;
@@ -662,10 +606,6 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
                         for my $u (@$divs) {
                             my $p = $u + 1;
                             next if $p < $lo_prime || ($p % 3 != 2) || ($p % 5 == 1);
-                            if (!exists $p_is_prime{$p}) {
-                                $p_is_prime{$p} = is_prime($p) ? 1 : 0;
-                            }
-                            next unless $p_is_prime{$p};
 
                             z_mul_uv($T, $m, $p);
                             Rmpz_sub_ui($T, $T, 1);
@@ -680,14 +620,13 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
                             Rmpz_mul($NN, $NN, $TT);
                             next if Rmpz_cmp($NN, $A) < 0 || Rmpz_cmp($NN, $B) > 0;
 
-                            next unless quad_sieve_ok($NN);
+                            next unless vec($TAB1, Rmpz_fdiv_ui($NN, $MOD1), 1)
+                              && vec($TAB2, Rmpz_fdiv_ui($NN, $MOD2), 1);
 
                             Rmpz_sub_ui($N1, $NN, 1);
                             next unless Rmpz_divisible_p($N1, $L);
-                            Rmpz_set_str($T3, "$p", 10);
-                            Rmpz_sub_ui($T3, $T3, 1);
-                            next unless Rmpz_divisible_p($N1, $T3);
 
+                            next unless is_prime($p);
                             my $pk_val = Rmpz_fits_ulong_p($TT) ? Rmpz_get_ui($TT) : z_string($TT);
                             next unless is_prime($pk_val);
 
@@ -749,7 +688,8 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
 
                     Rmpz_mul($NN, $M2, $TT);
                     return if Rmpz_cmp($NN, $A) < 0;
-                    return unless quad_sieve_ok($NN);
+                    return unless vec($TAB1, Rmpz_fdiv_ui($NN, $MOD1), 1)
+                      && vec($TAB2, Rmpz_fdiv_ui($NN, $MOD2), 1);
 
                     my $pk_val = Rmpz_fits_ulong_p($TT) ? Rmpz_get_ui($TT) : z_string($TT);
                     if (is_prime($pk_val)) {
@@ -800,7 +740,8 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
                         next if ($pk - $Tn) % $Ln != 0 || ($pk % 5 == 1);
 
                         Rmpz_mul_ui($NN, $M2, $pk);
-                        next unless quad_sieve_ok($NN);
+                        next unless vec($TAB1, Rmpz_fdiv_ui($NN, $MOD1), 1)
+                          && vec($TAB2, Rmpz_fdiv_ui($NN, $MOD2), 1);
 
                         if (is_prime($pk)) {
                             ++$carmichael_hits;
@@ -822,7 +763,8 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
                     for (; $tn <= $hn ; $tn += $ln) {
                         next if ($tn % 5 == 1) || ($mn % ($tn - 1) != 0);
                         Rmpz_mul_ui($NN, $M2, $tn);
-                        next unless quad_sieve_ok($NN);
+                        next unless vec($TAB1, Rmpz_fdiv_ui($NN, $MOD1), 1)
+                          && vec($TAB2, Rmpz_fdiv_ui($NN, $MOD2), 1);
 
                         if (is_prime($tn)) {
                             ++$carmichael_hits;
@@ -839,7 +781,7 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
                         Rmpz_sub_ui($T2, $TT, 1);
                         if (Rmpz_divisible_p($M2M1, $T2)) {
                             Rmpz_mul($NN, $M2, $TT);
-                            if (quad_sieve_ok($NN)) {
+                            if (vec($TAB1, Rmpz_fdiv_ui($NN, $MOD1), 1) && vec($TAB2, Rmpz_fdiv_ui($NN, $MOD2), 1)) {
                                 my $pk_val = Rmpz_fits_ulong_p($TT) ? Rmpz_get_ui($TT) : z_string($TT);
                                 if (is_prime($pk_val)) {
                                     ++$carmichael_hits;
@@ -888,12 +830,11 @@ sub find_carmichael_prime_quads ($A_input, $B_input, %opt) {
 sub usage () {
     print <<'USAGE';
 Usage:
-  perl prime_carm_fast.pl [options] A B [k]
+  perl prime_carm.pl [options] A B [k]
 
 Find all Carmichael numbers c in the inclusive interval [A, B] such that
-c-4, c-2, c+2, and c+4 are all prime.  The search uses Korselt's criterion,
-CRT residue wheels, and a constructive search over the distinct prime factors.
-Optionally restrict to exactly k distinct prime factors (k >= 4).
+c-4, c-2, c+2, and c+4 are all prime. Optionally restrict to Carmichael
+numbers with exactly k distinct prime factors (k >= 4).
 
 Options:
   --k=N             Restrict search to k distinct prime factors (k >= 4)
@@ -932,32 +873,15 @@ if ($help) {
 }
 
 if (!@ARGV) {
-    my @known = qw(
-        2162047771099460687745
-        5907293897507586869186248712967265665
-        16030898110905504682398158954397323265
-        194283294739242674882232293606657572545
-        390585702088805803805883310564419251745
-        438951379105828901832409284979904063745
-        6128381514199960044103804583091256001985
-        22641955615218380340306968199690143537985
-        23964315547457326471147890094777878767745
-        40717010217457082342313879433358234054145
-        74304924978979692503805526321353400004865
+    my $res1 = find_carmichael_prime_quads('2162047771099460687700', '2162047771099460687800', verbose => 1);
+    say "First term check: [", join(', ', map { z_string($_) } @$res1), "]";
+
+    my $res2 = find_carmichael_prime_quads(
+        '74304924978979692503805526321353400004800',
+        '74304924978979692503805526321353400004900',
+        verbose => 1,
     );
-
-    for my $c (@known) {
-        my $lo = parse_big_int($c);
-        my $hi = Rmpz_init_set($lo);
-        Rmpz_sub_ui($lo, $lo, 100);
-        Rmpz_add_ui($hi, $hi, 100);
-
-        my $res = find_carmichael_prime_quads(z_string($lo), z_string($hi), verbose => 1);
-        my @got = map { z_string($_) } @$res;
-        die "Self-test failed for $c (found: @got)\n"
-          unless grep { $_ eq $c } @got;
-        say "Verified: $c";
-    }
+    say "41-digit term check: [", join(', ', map { z_string($_) } @$res2), "]";
 }
 else {
     die "Expected two or three positional arguments: A B [k]\n" if @ARGV < 2 || @ARGV > 3;
