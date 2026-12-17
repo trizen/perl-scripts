@@ -75,8 +75,7 @@ sub build_quad_chunks ($lo, $hi) {
         $prod *= $q;
         my $r30 = $q % 30;
         push @group, [$q, ($r30 == 17 || $r30 == 23 || $r30 == 29) ? 1 : 0];
-    }
-    $lo, $hi;
+    } $lo, $hi;
     push @chunks, [$prod, [@group]] if @group;
     return @chunks;
 }
@@ -91,8 +90,7 @@ forprimes {
     my $q   = $_;
     my $r30 = $q % 30;
     push @FC_PRIMES, [$q, ($r30 == 17 || $r30 == 23 || $r30 == 29) ? 1 : 0];
-}
-11, 97;
+} 11, 97;
 
 # ---------------------------------------------------------------------------
 # Small GMP and modular helpers
@@ -117,18 +115,6 @@ sub parse_nonnegative_native ($name, $value) {
       if !Rmpz_fits_ulong_p($z);
 
     return Rmpz_get_ui($z);
-}
-
-sub modinv_ui ($a, $m) {
-    my ($t, $newt) = (0, 1);
-    my ($r, $newr) = ($m, $a);
-    while ($newr != 0) {
-        my $q = int($r / $newr);
-        ($t, $newt) = ($newt, $t - $q * $newt);
-        ($r, $newr) = ($newr, $r - $q * $newr);
-    }
-    $t += $m if $t < 0;
-    return $t;
 }
 
 sub next_allowed_prime ($p) {
@@ -247,8 +233,7 @@ sub generate_carmichael_quad ($A_input, $B_input, $k_input, $force_bits = 64, $f
     forprimes {
         my $r = $_ % 30;
         push @P, $_ if $r == 17 || $r == 23 || $r == 29;
-    }
-    17, $sieve_max;
+    } 17, $sieve_max;
 
     my $sentinel = $sieve_max;
     for (1 .. $k - 2) {
@@ -270,9 +255,9 @@ sub generate_carmichael_quad ($A_input, $B_input, $k_input, $force_bits = 64, $f
     my $NULL = $Math::GMPz::NULL;
 
     # Scratch values shared by all nodes (never needed across a recursive call).
-    my ($F,  $F0, $F1, $L3, $S0,   $S1, $PER) = map { Rmpz_init() } 1 .. 7;
-    my ($T,  $T2, $T3, $Q,  $N1,   $N,  $QS1) = map { Rmpz_init() } 1 .. 7;
-    my ($L2, $M2, $H,  $LO, $M2M1, $TT, $NN)  = map { Rmpz_init() } 1 .. 7;
+    my ($F,  $F0, $F1, $L3, $S0,   $S1, $PER)       = map { Rmpz_init() } 1 .. 7;
+    my ($T,  $T2, $T3, $Q,  $N1,   $N,  $QS1)       = map { Rmpz_init() } 1 .. 7;
+    my ($L2, $M2, $H,  $LO, $M2M1, $TT, $NN)        = map { Rmpz_init() } 1 .. 7;
 
     my $force_ok = ($force_bits > 0 && $force_count > 0) ? 1 : 0;
 
@@ -325,7 +310,7 @@ sub generate_carmichael_quad ($A_input, $B_input, $k_input, $force_bits = 64, $f
             my $r3 = ($rem & 1) ? 2 : 1;
             my $f3 = Rmpz_fdiv_ui($F, 3);
             if ($f3 != $r3) {
-                my $l3 = Rmpz_fdiv_ui($L, 3);           # 1 or 2
+                my $l3 = Rmpz_fdiv_ui($L, 3);    # 1 or 2
                 my $t3 = (($r3 - $f3 + 3) * $l3) % 3;
                 Rmpz_addmul_ui($F, $L, $t3);
             }
@@ -341,7 +326,6 @@ sub generate_carmichael_quad ($A_input, $B_input, $k_input, $force_bits = 64, $f
 
             # Lift mod 3L to the 2-residue wheel (F0, F0 + S0) mod PER.
             if (Rmpz_fdiv_ui($L, 7) == 0) {
-
                 # 7 | L already guarantees m*F == 1 (mod 7).
                 Rmpz_set($F0, $F);
                 Rmpz_set($S0, $L3);
@@ -363,8 +347,8 @@ sub generate_carmichael_quad ($A_input, $B_input, $k_input, $force_bits = 64, $f
 
                 Rmpz_set($F0, $F);
                 Rmpz_addmul_ui($F0, $L3, $ta) if $ta;
-                Rmpz_mul_ui($S0,  $L3, $diff);
-                Rmpz_mul_ui($S1,  $L3, 7 - $diff);
+                Rmpz_mul_ui($S0, $L3, $diff);
+                Rmpz_mul_ui($S1, $L3, 7 - $diff);
                 Rmpz_mul_ui($PER, $L3, 7);
             }
 
@@ -446,13 +430,13 @@ sub generate_carmichael_quad ($A_input, $B_input, $k_input, $force_bits = 64, $f
                                 my $mq = Rmpz_fdiv_ui($m, $q);
                                 next if $mq == 0;
 
-                                my $inv = modinv_ui($mq, $q);
+                                my $inv = invmod($mq, $q);
                                 my @bad = (0) x $q;
                                 $bad[(2 * $inv) % $q]        = 1;
                                 $bad[(4 * $inv) % $q]        = 1;
                                 $bad[(($q - 2) * $inv) % $q] = 1;
                                 $bad[(($q - 4) * $inv) % $q] = 1;
-                                $bad[0]                      = 1 if !$can_div || $q < $lo;
+                                $bad[0] = 1 if !$can_div || $q < $lo;
 
                                 push @s_q,   $q;
                                 push @s_r,   Rmpz_fdiv_ui($F0, $q);
@@ -620,10 +604,10 @@ sub generate_carmichael_quad ($A_input, $B_input, $k_input, $force_bits = 64, $f
                 next if !Rmpz_divisible_p($M2M1, $T2);
                 Rmpz_mul($NN, $M2, $TT);
                 next if Rmpz_cmp($NN, $A) < 0;
-
                 if (   passes_quad_chunks($NN, \@QUAD_CHUNKS)
                     && is_prime(Rmpz_fits_ulong_p($TT) ? Rmpz_get_ui($TT) : $TT)
-                    && passes_quad_primes($NN, $QS1)) {
+                    && passes_quad_primes($NN, $QS1))
+                {
                     ++$terminal_hits;
                     push @results, Rmpz_init_set($NN);
                 }
@@ -659,7 +643,8 @@ sub generate_carmichael_quad ($A_input, $B_input, $k_input, $force_bits = 64, $f
             if (   $native
                 && $step_div > 0
                 && Rmpz_fits_ulong_p($T2)
-                && Rmpz_get_ui($T2) >= $step_div) {
+                && Rmpz_get_ui($T2) >= $step_div)
+            {
                 my $Hn   = Rmpz_get_ui($H);
                 my $Tn   = Rmpz_get_ui($TT);
                 my $Ln   = Rmpz_get_ui($L2);
@@ -679,7 +664,8 @@ sub generate_carmichael_quad ($A_input, $B_input, $k_input, $force_bits = 64, $f
                     Rmpz_mul_ui($NN, $M2, $p4);
                     if (   passes_quad_chunks($NN, \@QUAD_CHUNKS)
                         && is_prime($p4)
-                        && passes_quad_primes($NN, $QS1)) {
+                        && passes_quad_primes($NN, $QS1))
+                    {
                         ++$terminal_hits;
                         push @results, Rmpz_init_set($NN);
                     }
@@ -693,13 +679,14 @@ sub generate_carmichael_quad ($A_input, $B_input, $k_input, $force_bits = 64, $f
                 my $chk7 = ($ln % 7 != 0) ? 1 : 0;
                 my ($q7a, $q7b) = $chk7 ? ($INV7[$m2_mod7], 7 - $INV7[$m2_mod7]) : (0, 0);
 
-                for (; ;) {
+                for (;;) {
                     if ($tn % 5 >= 2 && (!$chk7 || ($tn % 7) == $q7a || ($tn % 7) == $q7b)) {
                         if ($mn % ($tn - 1) == 0) {
                             Rmpz_mul_ui($NN, $M2, $tn);
                             if (   passes_quad_chunks($NN, \@QUAD_CHUNKS)
                                 && is_prime($tn)
-                                && passes_quad_primes($NN, $QS1)) {
+                                && passes_quad_primes($NN, $QS1))
+                            {
                                 ++$terminal_hits;
                                 push @results, Rmpz_init_set($NN);
                             }
@@ -714,11 +701,11 @@ sub generate_carmichael_quad ($A_input, $B_input, $k_input, $force_bits = 64, $f
             # Non-native walk with incremental mod 5 / mod 7 filtering and lazy advance.
             my $t5   = Rmpz_fdiv_ui($TT, 5);
             my $l5   = Rmpz_fdiv_ui($L2, 5);
-            my $chk7 = (Rmpz_fdiv_ui($L2, 7) != 0) ? 1                    : 0;
-            my $t7   = $chk7                       ? Rmpz_fdiv_ui($TT, 7) : 0;
-            my $l7   = $chk7                       ? Rmpz_fdiv_ui($L2, 7) : 0;
-            my $q7a  = $chk7                       ? $INV7[$m2_mod7]      : 0;
-            my $q7b  = $chk7                       ? 7 - $q7a             : 0;
+            my $chk7 = (Rmpz_fdiv_ui($L2, 7) != 0) ? 1 : 0;
+            my $t7   = $chk7 ? Rmpz_fdiv_ui($TT, 7) : 0;
+            my $l7   = $chk7 ? Rmpz_fdiv_ui($L2, 7) : 0;
+            my $q7a  = $chk7 ? $INV7[$m2_mod7] : 0;
+            my $q7b  = $chk7 ? 7 - $q7a : 0;
             my $skip = 0;
 
             while (1) {
@@ -733,7 +720,8 @@ sub generate_carmichael_quad ($A_input, $B_input, $k_input, $force_bits = 64, $f
                         Rmpz_mul($NN, $M2, $TT);
                         if (   passes_quad_chunks($NN, \@QUAD_CHUNKS)
                             && is_prime(Rmpz_fits_ulong_p($TT) ? Rmpz_get_ui($TT) : $TT)
-                            && passes_quad_primes($NN, $QS1)) {
+                            && passes_quad_primes($NN, $QS1))
+                        {
                             ++$terminal_hits;
                             push @results, Rmpz_init_set($NN);
                         }
@@ -795,11 +783,11 @@ A negative or "+"-prefixed A must follow "--" (e.g.: ... -- -50 1000 5).
 USAGE
 }
 
-my $force_bits  = 64;
+my $force_bits  = 128;
 my $force_count = 16;
 my $force_ratio = 0.75;
 my $step_div    = 64;
-my $verbose     = 0;
+my $verbose     = 1;
 my $help        = 0;
 
 GetOptions(
